@@ -35,6 +35,7 @@
   /* Code colors, shared by editors, trees and notes */
   --syn-key:#c5221f; --syn-prop:#0550ae; --syn-str:#116329; --syn-num:#953800; --syn-bool:#b42318;
   --syn-null:#5d6876; --syn-var:#1a1e24; --syn-com:#5d6876; --syn-tag:#116329; --syn-attr:#0550ae;
+  --block-hl:#e0a800; --block-hl-text:#7a4d00;
 }
 [data-theme="dark"]{
   --bg-app:#16181d; --bg-sidebar:#1b1e24; --bg-panel:#1f2329; --bg-elevated:#272b33;
@@ -48,6 +49,7 @@
   --shadow:0 12px 32px rgba(0,0,0,.5);
   --syn-key:#ff7b72; --syn-prop:#79c0ff; --syn-str:#7ee787; --syn-num:#ffa657; --syn-bool:#ff7b72;
   --syn-null:#8d95a2; --syn-var:#e6e8eb; --syn-com:#8d95a2; --syn-tag:#7ee787; --syn-attr:#79c0ff;
+  --block-hl:#e3b341; --block-hl-text:#f2cc60;
 }
 
 *{box-sizing:border-box;}
@@ -291,10 +293,11 @@ body .CodeMirror .CodeMirror-line::selection,body .CodeMirror .CodeMirror-line>s
 body .CodeMirror .CodeMirror-matchingbracket{color:var(--text-primary)!important;}
 .CodeMirror{height:100%;font-family:var(--mono)!important;font-size:12.5px;background:var(--bg-input)!important;}
 [data-kind="light"] .CodeMirror{background:var(--bg-input)!important;color:var(--text-primary)!important;}
-/* Enclosing JSON block under the cursor: a light, even band across whole lines with a thin accent edge */
-.cm-block-line{background:color-mix(in srgb,var(--accent) 5%,transparent);box-shadow:inset 2px 0 0 color-mix(in srgb,var(--accent) 45%,transparent);}
-.cm-bracket-inline{background:color-mix(in srgb,var(--accent) 7%,transparent);border-radius:2px;}
-.cm-bracket-match{background:var(--accent-soft);color:var(--accent)!important;font-weight:600;border-radius:2px;}
+/* Enclosing JSON block under the cursor: a light amber band across whole lines with a thin amber edge.
+   Amber, not the blue accent, so "where am I in the structure" never reads as a selection. */
+.cm-block-line{background:color-mix(in srgb,var(--block-hl) 11%,transparent);box-shadow:inset 2px 0 0 color-mix(in srgb,var(--block-hl) 70%,transparent);}
+.cm-bracket-inline{background:color-mix(in srgb,var(--block-hl) 14%,transparent);border-radius:2px;}
+.cm-bracket-match{background:color-mix(in srgb,var(--block-hl) 30%,transparent);color:var(--block-hl-text)!important;font-weight:600;border-radius:2px;}
 .CodeMirror-gutters{background:var(--bg-sidebar)!important;border-color:var(--border)!important;}
 .plain-textarea{
   flex:1;width:100%;resize:none;border:none;background:var(--bg-input);color:var(--text-primary);
