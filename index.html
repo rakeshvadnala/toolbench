@@ -12,11 +12,11 @@
 <link rel="icon" type="image/png" sizes="48x48" href="favicon-48x48.png">
 <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
 <link rel="manifest" href="site.webmanifest">
-<meta name="theme-color" content="#1a1713">
+<meta name="theme-color" content="#f5f6f8">
 
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght,SOFT,WONK@9..144,600,50,0&amp;family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
 <link rel="stylesheet" href="styles.css">
 
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.css">
@@ -29,7 +29,7 @@
 <script defer src="https://cdnjs.cloudflare.com/ajax/libs/js-yaml/4.1.0/js-yaml.min.js"></script>
 <script defer src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.4.1/papaparse.min.js"></script>
 </head>
-<body data-theme="graphite" data-kind="dark">
+<body data-theme="light" data-kind="light">
 <div id="app">
 
   <header id="topbar">
@@ -43,7 +43,7 @@
     <div class="tb-spacer"></div>
     <button class="tb-btn" id="import-btn" title="Import a file into a matching tool" aria-label="Import a file"><span aria-hidden="true">&#8593;</span> <span>Import</span></button>
     <button class="tb-btn" id="fullscreen-btn" title="Toggle fullscreen (F11)" aria-label="Toggle fullscreen">&#10021;</button>
-    <button class="tb-btn" id="theme-btn" title="Toggle dark and light theme" aria-label="Toggle dark and light theme">&#9788;</button>
+    <button class="tb-btn" id="theme-btn" title="Switch between light and dark" aria-label="Switch between light and dark">&#9788;</button>
     <button class="tb-btn" id="settings-btn" title="Settings" aria-label="Open settings">&#9881;</button>
   </header>
   <div id="sidebar-backdrop"></div>
@@ -92,10 +92,7 @@
     <div class="modal-head"><span id="settings-title">Settings</span> <button class="icon-btn" id="settings-close" aria-label="Close settings">&#10005;</button></div>
     <div class="modal-body">
       <div class="set-row"><label for="set-theme">Theme</label>
-        <select class="mini" id="set-theme">
-          <optgroup label="Dark"><option value="graphite">Graphite (brass)</option><option value="ember">Ember (coral)</option><option value="solder">Solder (lime)</option></optgroup>
-          <optgroup label="Light"><option value="paper">Paper (brass)</option><option value="sage">Sage (green)</option></optgroup>
-        </select>
+        <select class="mini" id="set-theme"><option value="light">Light</option><option value="dark">Dark</option></select>
       </div>
       <div class="set-row"><label for="set-fontsize">Editor font size</label>
         <select class="mini" id="set-fontsize"><option>12</option><option>13</option><option>14</option><option>15</option><option>16</option></select>

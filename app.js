@@ -53,20 +53,20 @@ function uid(){ return Math.random().toString(36).slice(2,10); }
 /* ------------------------------- themes --------------------------------- */
 // kind decides the CodeMirror syntax theme and the light/dark-specific CSS; the colors live in styles.css.
 const THEMES = {
-  graphite:  {name:'Graphite',  kind:'dark',  color:'#1a1713'},
-  ember:     {name:'Ember',     kind:'dark',  color:'#1c1311'},
-  solder:    {name:'Solder',    kind:'dark',  color:'#101a14'},
-  paper:     {name:'Paper',     kind:'light', color:'#f3eee3'},
-  sage:      {name:'Sage',      kind:'light', color:'#eef1e8'}
+  light: {name:'Light', kind:'light', color:'#f5f6f8'},
+  dark:  {name:'Dark',  kind:'dark',  color:'#16181d'}
 };
-const LEGACY_THEMES = {dark:'graphite', light:'paper'}; // values saved before multiple themes existed
-function themeKind(){ return (THEMES[STATE.theme] || THEMES.graphite).kind; }
+// Themes saved by earlier versions map onto the light or dark theme of the same kind.
+const LEGACY_THEMES = {graphite:'dark', ember:'dark', solder:'dark', paper:'light', sage:'light'};
+// With nothing saved, follow the operating system's light or dark setting.
+function defaultTheme(){ return window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'; }
+function themeKind(){ return (THEMES[STATE.theme] || THEMES.light).kind; }
 function cmTheme(){ return themeKind()==='dark' ? 'material-darker' : 'default'; }
 
 /* ------------------------------- state ---------------------------------- */
 const STORAGE_KEY = 'toolbench_state_v1';
 let STATE = {
-  theme: 'graphite', fontSize: 13, indent: 2, restoreTabs: true,
+  theme: null, fontSize: 13, indent: 2, restoreTabs: true,
   favorites: [], openTabs: [], activeTabId: null, sidebarCollapsed: false
 };
 function loadState(){
@@ -424,13 +424,13 @@ function openSettings(){
 }
 function closeSettings(){ $('#settings-overlay').classList.remove('show'); }
 function applyTheme(theme){
-  if (!THEMES[theme]) theme = LEGACY_THEMES[theme] || 'graphite';
+  if (!THEMES[theme]) theme = LEGACY_THEMES[theme] || defaultTheme();
   STATE.theme = theme;
   document.body.setAttribute('data-theme', theme);
   document.body.setAttribute('data-kind', THEMES[theme].kind);
   const btn = $('#theme-btn');
   btn.innerHTML = THEMES[theme].kind==='dark' ? '&#9789;' : '&#9788;';
-  btn.title = 'Theme: '+THEMES[theme].name+'. Click for the next theme.'; btn.setAttribute('aria-label', btn.title);
+  btn.title = THEMES[theme].name+' theme. Click to switch.'; btn.setAttribute('aria-label', btn.title);
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) meta.content = THEMES[theme].color;
   $$('.CodeMirror').forEach(cmEl=>{
@@ -449,7 +449,7 @@ function toggleTheme(){
 /* ------------------------------- boot -------------------------------------- */
 function initShell(){
   loadState();
-  applyTheme(STATE.theme || 'graphite');
+  applyTheme(STATE.theme || defaultTheme());
   if (STATE.sidebarCollapsed) $('#sidebar').classList.add('collapsed');
 
   renderSidebar();
@@ -918,6 +918,133 @@ function sqlProblems(sql, dialect){
   return problems;
 }
 
+/* ---- JSON helpers for the beautifier ---- */
+/* Where strict JSON first goes wrong, as {pos, expected}. JSON.parse messages differ between browsers
+   and some omit the position, so this small scanner finds it the same way everywhere. */
+function jsonErrorAt(text){
+  let i = 0;
+  const ws = ()=>{ while (i<text.length && ' \t\n\r'.includes(text[i])) i++; };
+  const fail = expected=>{ throw {pos:i, expected}; };
+  function value(){
+    ws();
+    const c = text[i];
+    if (c==='{'){
+      i++; ws();
+      if (text[i]==='}'){ i++; return; }
+      for (;;){
+        ws(); if (text[i]!=='"') fail('a "quoted" property name'); string();
+        ws(); if (text[i]!==':') fail('":" after the property name'); i++;
+        value(); ws();
+        if (text[i]===','){ i++; ws(); if (text[i]==='}') fail('another property (remove the trailing comma)'); continue; }
+        if (text[i]==='}'){ i++; return; }
+        fail('"," or "}"');
+      }
+    }
+    if (c==='['){
+      i++; ws();
+      if (text[i]===']'){ i++; return; }
+      for (;;){
+        value(); ws();
+        if (text[i]===','){ i++; ws(); if (text[i]===']') fail('another value (remove the trailing comma)'); continue; }
+        if (text[i]===']'){ i++; return; }
+        fail('"," or "]"');
+      }
+    }
+    if (c==='"') return string();
+    const m = /^-?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?/.exec(text.slice(i, i+400));
+    if (m && m[0] && m[0]!=='-'){ i += m[0].length; return; }
+    for (const w of ['true','false','null']) if (text.startsWith(w, i)){ i += w.length; return; }
+    fail(i>=text.length ? 'a value, but the text ended' : 'a value (string, number, object, array, true, false or null)');
+  }
+  function string(){
+    i++;
+    while (i<text.length){
+      const c = text[i];
+      if (c==='"'){ i++; return; }
+      if (c==='\\'){ i+=2; continue; }
+      if (c==='\n') fail('the string to close before the line ends');
+      i++;
+    }
+    fail('a closing quote');
+  }
+  try{
+    value(); ws();
+    if (i<text.length) fail('the end of the JSON (extra text after the value)');
+    return null;
+  }catch(e){ if (e && typeof e.pos==='number') return e; throw e; }
+}
+function jsonErrorLocation(text){
+  const e = jsonErrorAt(text);
+  if (!e) return null;
+  const before = text.slice(0, e.pos);
+  return {pos:e.pos, line: before.split('\n').length, col: e.pos - before.lastIndexOf('\n'), expected:e.expected};
+}
+/* Turns JavaScript-style object literals and other near-JSON into JSON: comments, single quotes,
+   unquoted keys, trailing commas, NaN/Infinity/undefined, and Python True/False/None.
+   Returns the repaired text; JSON.parse on the result is still the real validator. */
+function repairJson(text){
+  let out = '', i = 0;
+  const n = text.length;
+  const lastSig = ()=>{ for (let k=out.length-1;k>=0;k--){ if (!/\s/.test(out[k])) return out[k]; } return ''; };
+  while (i<n){
+    const c = text[i], d = text[i+1];
+    if (c==='/' && d==='/'){ while (i<n && text[i]!=='\n') i++; continue; }
+    if (c==='/' && d==='*'){ const j = text.indexOf('*/', i+2); i = j<0 ? n : j+2; continue; }
+    if (c==='#' ){ while (i<n && text[i]!=='\n') i++; continue; }
+    if (c==='"' || c==="'" || c==='`'){
+      let j = i+1, s = '';
+      while (j<n && text[j]!==c){
+        if (text[j]==='\\' && j+1<n){
+          const e = text[j+1];
+          s += (e==="'" || e==='`') ? e : '\\'+e; j+=2; continue;
+        }
+        if (text[j]==='"') s += '\\"';
+        else if (text[j]==='\n') s += '\\n';
+        else if (text[j]==='\t') s += '\\t';
+        else s += text[j];
+        j++;
+      }
+      out += '"'+s+'"'; i = j+1; continue;
+    }
+    if (c===',' ){
+      let j = i+1; while (j<n && /\s/.test(text[j])) j++;
+      // drop comments between a comma and a closing bracket before deciding
+      let k = j;
+      while (k<n && (text.startsWith('//',k) || text.startsWith('/*',k) || /\s/.test(text[k]))){
+        if (text.startsWith('//',k)){ while (k<n && text[k]!=='\n') k++; }
+        else if (text.startsWith('/*',k)){ const e = text.indexOf('*/',k+2); k = e<0 ? n : e+2; }
+        else k++;
+      }
+      if (text[k]==='}' || text[k]===']'){ i = j; continue; }   // trailing comma
+      out += ','; i++; continue;
+    }
+    if (/[A-Za-z_$]/.test(c)){
+      let j = i+1; while (j<n && /[\w$]/.test(text[j])) j++;
+      const word = text.slice(i,j);
+      let k = j; while (k<n && /\s/.test(text[k])) k++;
+      const sig = lastSig();
+      if (text[k]===':' && (sig==='{' || sig===',')) out += JSON.stringify(word);     // unquoted key
+      else if (word==='True' || word==='true') out += 'true';
+      else if (word==='False' || word==='false') out += 'false';
+      else if (['None','null','undefined','NaN','Infinity'].includes(word)) out += 'null';
+      else out += JSON.stringify(word);
+      i = j; continue;
+    }
+    if ((c==='-' || c==='+') && text.startsWith('Infinity', i+1)){ out += 'null'; i += 9; continue; }
+    if (c==='+' && /[0-9.]/.test(d||'')){ i++; continue; }
+    if (c==='.' && /[0-9]/.test(d||'') && !/[0-9]/.test(text[i-1]||'')){ out += '0.'; i++; continue; }
+    if (c==='0' && /[xX]/.test(d||'')){ let j=i+2; while (j<n && /[0-9a-fA-F]/.test(text[j])) j++; out += String(parseInt(text.slice(i+2,j),16)); i=j; continue; }
+    out += c; i++;
+  }
+  // Two values with no comma between them on separate lines, e.g. "a": 1 \n "b": 2
+  return out.replace(/(["\d\]}el])(\s*\n\s*)(")/g, (m,a,ws,b)=>a+','+ws+b);
+}
+function sortJsonKeys(v){
+  if (Array.isArray(v)) return v.map(sortJsonKeys);
+  if (v && typeof v==='object') return Object.keys(v).sort((a,b)=>a.localeCompare(b)).reduce((o,k)=>{ o[k] = sortJsonKeys(v[k]); return o; }, {});
+  return v;
+}
+
 /* ---- Simple LCS-based line diff ---- */
 function lineDiff(a, b){
   const A = a.split('\n'), B = b.split('\n');
@@ -1024,7 +1151,7 @@ registerTool({
           <label for="json-path">Path</label>
           <input class="mini jp-path-input" id="json-path" spellcheck="false" autocomplete="off"
             placeholder="Click a node in the tree, or type a JSONPath such as $.store.book[*].author">
-          <span class="pill" id="json-path-count" aria-live="polite"></span>
+          <span class="pill" id="json-path-count" aria-live="polite" hidden></span>
           <select class="mini" id="json-style" aria-label="Path style" title="Path style">
             <option value="$">JSONPath ($)</option>
             <option value="x">JavaScript (x)</option>
@@ -1369,6 +1496,273 @@ registerTool({
         if (s.style) styleSel.value = s.style;
         jsonWrapCb.checked = !!s.wrap; cm.setOption('lineWrapping', jsonWrapCb.checked);
         tryParse(); runPath();
+      }
+    };
+  }
+});
+
+/* =========================================================================
+   TOOL: JSON Beautifier
+   Input on the left; output on the right as formatted code or a tree.
+   Validates as you type and points at the exact line and column of an error.
+   ========================================================================= */
+registerTool({
+  id:'json-beautifier', name:'JSON Beautifier', category:'Core Tools', icon:'{…}',
+  mount(container, api){
+    container.innerHTML = `
+      <div class="tool-shell">
+        <div class="tool-toolbar">
+          <button class="btn primary" data-a="format">Beautify</button>
+          <button class="btn" data-a="minify">Minify</button>
+          <button class="btn" data-a="repair" title="Fix comments, single quotes, unquoted keys, trailing commas and similar">Repair</button>
+          <label class="toggle-row sql-opt">Indent
+            <select class="mini" id="jb2-indent"><option value="2">2 spaces</option><option value="3">3 spaces</option><option value="4">4 spaces</option><option value="tab">Tab</option></select></label>
+          <label class="toggle-row"><input type="checkbox" id="jb2-sort"> Sort keys</label>
+          <label class="toggle-row" title="Update the output as you type"><input type="checkbox" id="jb2-live" checked> Live</label>
+          <span class="grow"></span>
+          <button class="btn ghost" data-a="sample">Load sample</button>
+          <button class="btn ghost" data-a="clear">Clear</button>
+        </div>
+        <div class="err-banner" id="jb2-err" role="status"></div>
+        <div class="tool-body">
+          <div class="split" style="flex:1">
+            <div class="split-header"><span>Input</span><span class="grow"></span><span class="sql-meta" id="jb2-in-meta"></span></div>
+            <div class="cm-wrap" id="jb2-in"></div>
+          </div>
+          <div class="split" style="flex:1">
+            <div class="split-header"><span>Output</span>
+              <div class="segmented" role="radiogroup" aria-label="Output view">
+                <button type="button" role="radio" aria-checked="true" data-view="code">Code</button>
+                <button type="button" role="radio" aria-checked="false" data-view="tree">Tree</button>
+              </div>
+              <span class="grow"></span>
+              <span class="pill" id="jb2-pill" hidden></span>
+              <button class="btn ghost jp-hbtn" data-a="copy">Copy</button>
+              <button class="btn ghost jp-hbtn" data-a="download">Download</button>
+            </div>
+            <div class="cm-wrap" id="jb2-out"></div>
+            <div class="vstack" id="jb2-treewrap" hidden>
+              <div class="vpane jp-tree-pane">
+                <div class="jb2-treebar">
+                  <button class="btn ghost jp-hbtn" data-a="expand">Expand all</button>
+                  <button class="btn ghost jp-hbtn" data-a="collapse">Collapse all</button>
+                </div>
+                <div class="jp-tree" id="jb2-tree" role="tree" aria-label="JSON tree"></div>
+                <div class="jp-selected" id="jb2-selected" hidden></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>`;
+    const $c = sel=>container.querySelector(sel);
+    const SAMPLE = '{"id":"ord_1042","created":"2024-05-14T09:30:00Z","status":"shipped","customer":{"name":"Ada Lovelace","email":"ada@example.com","vip":true},"items":[{"sku":"KB-01","name":"Keyboard","qty":1,"price":89.5},{"sku":"MS-22","name":"Mouse","qty":2,"price":24}],"discount":null,"tags":["priority","gift"]}';
+    const cmIn = CodeMirror($c('#jb2-in'), {
+      mode:'application/json', lineNumbers:true, theme: cmTheme(), value: SAMPLE,
+      indentUnit: STATE.indent, tabSize: STATE.indent, viewportMargin:60
+    });
+    const cmOut = CodeMirror($c('#jb2-out'), {
+      mode:'application/json', lineNumbers:true, theme: cmTheme(), readOnly:true, value:'',
+      foldGutter:false, viewportMargin:60
+    });
+    cmOut.getWrapperElement().setAttribute('aria-label','Formatted JSON');
+    const indentSel = $c('#jb2-indent'), sortCb = $c('#jb2-sort'), liveCb = $c('#jb2-live');
+    const treeEl = $c('#jb2-tree'), treeWrap = $c('#jb2-treewrap'), selectedEl = $c('#jb2-selected');
+    indentSel.value = String(STATE.indent)==='4' ? '4' : '2';
+    let mode = 'format', view = 'code', parsed, hasValue = false, errLine = null;
+
+    const indentStr = ()=>indentSel.value==='tab' ? '\t' : ' '.repeat(+indentSel.value);
+    const fmtBytes = n=>n<1024 ? n+' B' : n<1048576 ? (n/1024).toFixed(1)+' KB' : (n/1048576).toFixed(2)+' MB';
+    function stats(v){
+      let keys = 0, depth = 0;
+      (function walk(x, d){
+        if (d>depth) depth = d;
+        if (x && typeof x==='object'){ if (!Array.isArray(x)) keys += Object.keys(x).length; for (const k in x) walk(x[k], d+1); }
+      })(v, 0);
+      return {keys, depth};
+    }
+    function markError(line){
+      if (errLine!==null){ cmIn.removeLineClass(errLine, 'background', 'jb2-errline'); errLine = null; }
+      if (line!==null && line < cmIn.lineCount()){ errLine = line; cmIn.addLineClass(line, 'background', 'jb2-errline'); }
+    }
+    function run(action){
+      if (action) mode = action;
+      const src = cmIn.getValue();
+      const pill = $c('#jb2-pill'), banner = $c('#jb2-err');
+      $c('#jb2-in-meta').textContent = src ? fmtBytes(new Blob([src]).size) : '';
+      markError(null);
+      if (!src.trim()){
+        hasValue = false; parsed = undefined; cmOut.setValue(''); pill.hidden = true; banner.classList.remove('show');
+        renderTree(); api.setStatus('Ready'); return;
+      }
+      try{ parsed = JSON.parse(src); hasValue = true; }
+      catch(e){
+        hasValue = false; parsed = undefined;
+        const loc = jsonErrorLocation(src);
+        const where = loc ? 'Line '+loc.line+', column '+loc.col+': expected '+loc.expected+'.' : e.message;
+        banner.innerHTML = '';
+        banner.append(document.createTextNode(where+' '));
+        const fix = el('button',{type:'button', class:'btn jp-hbtn'}, 'Try Repair');
+        fix.addEventListener('click', ()=>$c('[data-a="repair"]').click());
+        const go = el('button',{type:'button', class:'btn ghost jp-hbtn'}, 'Go to error');
+        go.addEventListener('click', ()=>{ if (loc){ cmIn.focus(); cmIn.setCursor({line:loc.line-1, ch:loc.col-1}); cmIn.scrollIntoView(null, 80); } });
+        banner.append(fix, ' ', go);
+        banner.classList.add('show');
+        if (loc) markError(loc.line-1);
+        pill.hidden = false; pill.className = 'pill err'; pill.textContent = 'Invalid JSON';
+        $c('#jb2-out').classList.toggle('is-stale', !!cmOut.getValue());
+        api.setStatus('JSON error', false);
+        renderTree();
+        return;
+      }
+      banner.classList.remove('show'); $c('#jb2-out').classList.remove('is-stale');
+      const value = sortCb.checked ? sortJsonKeys(parsed) : parsed;
+      const text = mode==='minify' ? JSON.stringify(value) : JSON.stringify(value, null, indentStr());
+      const scroll = cmOut.getScrollInfo();
+      cmOut.setOption('tabSize', indentSel.value==='tab' ? 4 : +indentSel.value);
+      cmOut.setValue(text); cmOut.scrollTo(scroll.left, scroll.top);
+      const st = stats(value);
+      pill.hidden = false; pill.className = 'pill ok';
+      pill.textContent = 'Valid, ' + st.keys + (st.keys===1 ? ' key' : ' keys') + ', depth ' + st.depth + ', ' + fmtBytes(new Blob([text]).size);
+      api.setStatus(mode==='minify' ? 'JSON minified' : 'JSON formatted', true);
+      renderTree();
+    }
+
+    /* ---- tree view ---- */
+    let selectedKey = null, defaultDepth = Infinity;
+    const openOverride = new Map(), rowInfo = new WeakMap();
+    const keyOf = segs=>JSON.stringify(segs);
+    function leafHtml(v){
+      if (v===null) return '<span class="null">null</span>';
+      if (typeof v==='string') return '<span class="str">"'+escapeHtml(v.length>300 ? v.slice(0,300)+'…' : v)+'"</span>';
+      if (typeof v==='number') return '<span class="num">'+v+'</span>';
+      return '<span class="bool">'+v+'</span>';
+    }
+    function buildNode(value, segs, label){
+      const isObj = value && typeof value==='object';
+      const k = keyOf(segs);
+      const li = el('li',{role:'none'});
+      const row = el('div',{class:'jp-row', role:'treeitem', tabindex:'-1', 'aria-level':String(segs.length+1)});
+      rowInfo.set(row, {segs, value});
+      if (selectedKey===k){ row.classList.add('is-selected'); row.setAttribute('aria-selected','true'); }
+      row.appendChild(el('span',{class:'jp-tw','aria-hidden':'true'}, isObj ? '▸' : ''));
+      let head = label===null ? '<span class="jp-root">'+(Array.isArray(value)?'array':'object')+'</span>'
+        : typeof label==='number' ? '<span class="jp-idx">'+label+'</span>' : '<span class="key">'+escapeHtml(label)+'</span>';
+      if (isObj){
+        const n = Array.isArray(value) ? value.length : Object.keys(value).length;
+        head += ' <span class="jp-sum">'+(Array.isArray(value) ? '['+n+']' : '{'+n+'}')+'</span>';
+      } else head += (label===null ? '' : '<span class="jp-colon">:</span> ')+leafHtml(value);
+      row.insertAdjacentHTML('beforeend', head);
+      li.appendChild(row);
+      if (isObj){
+        const open = openOverride.has(k) ? openOverride.get(k) : segs.length < defaultDepth;
+        row.setAttribute('aria-expanded', String(open));
+        if (open) li.appendChild(buildChildren(value, segs));
+      }
+      return li;
+    }
+    function buildChildren(value, segs){
+      const ul = el('ul',{role:'group'});
+      const entries = Array.isArray(value) ? value.map((v,i)=>[i,v]) : Object.keys(value).map(k=>[k,value[k]]);
+      appendChunked(ul, entries, ([k,v])=>buildNode(v, segs.concat(k), k), ([k])=>selectedKey!==null && selectedKey.startsWith(keyOf(segs.concat(k)).slice(0,-1)));
+      return ul;
+    }
+    function renderTree(){
+      if (view!=='tree') return;
+      treeEl.innerHTML = '';
+      if (!hasValue){
+        treeEl.innerHTML = '<p class="jp-empty">'+(cmIn.getValue().trim() ? 'The tree appears once the JSON on the left is valid.' : 'Paste JSON on the left, or use Load sample.')+'</p>';
+        selectedEl.hidden = true; return;
+      }
+      const value = sortCb.checked ? sortJsonKeys(parsed) : parsed;
+      const ul = el('ul',{role:'none'});
+      ul.appendChild(buildNode(value, [], null));
+      treeEl.appendChild(ul);
+      const first = treeEl.querySelector('.jp-row.is-selected') || treeEl.querySelector('.jp-row');
+      if (first) first.tabIndex = 0;
+      renderSelected(value);
+    }
+    function renderSelected(root){
+      if (selectedKey===null){ selectedEl.hidden = true; return; }
+      const segs = JSON.parse(selectedKey);
+      let v = root; for (const s of segs) v = v==null ? undefined : v[s];
+      if (v===undefined){ selectedEl.hidden = true; return; }
+      const path = jsonPathString(segs, '$');
+      selectedEl.hidden = false; selectedEl.innerHTML = '';
+      selectedEl.append(
+        el('span',{class:'jp-type'}, 'Path'),
+        el('code',{class:'jp-preview'}, path),
+        el('button',{class:'btn ghost jp-hbtn', type:'button', onclick:()=>copyText(path,'Path copied')}, 'Copy path'),
+        el('button',{class:'btn ghost jp-hbtn', type:'button', onclick:()=>copyText(typeof v==='string' ? v : JSON.stringify(v, null, indentStr()),'Value copied')}, 'Copy value'));
+    }
+    function toggleRow(row, force){
+      const info = rowInfo.get(row);
+      if (!info || !row.hasAttribute('aria-expanded')) return;
+      const open = force===undefined ? row.getAttribute('aria-expanded')!=='true' : force;
+      openOverride.set(keyOf(info.segs), open);
+      row.setAttribute('aria-expanded', String(open));
+      const ul = row.parentElement.querySelector(':scope > ul');
+      if (open && !ul) row.parentElement.appendChild(buildChildren(info.value, info.segs));
+      if (!open && ul) ul.remove();
+    }
+    function selectRow(row){
+      selectedKey = keyOf(rowInfo.get(row).segs);
+      treeEl.querySelectorAll('.jp-row.is-selected').forEach(r=>{ r.classList.remove('is-selected'); r.removeAttribute('aria-selected'); });
+      treeEl.querySelectorAll('.jp-row[tabindex="0"]').forEach(r=>r.tabIndex = -1);
+      row.classList.add('is-selected'); row.setAttribute('aria-selected','true'); row.tabIndex = 0; row.focus({preventScroll:true});
+      renderSelected(sortCb.checked ? sortJsonKeys(parsed) : parsed);
+    }
+    treeEl.addEventListener('click', e=>{
+      const row = e.target.closest('.jp-row'); if (!row) return;
+      if (e.target.closest('.jp-tw') && row.hasAttribute('aria-expanded')) toggleRow(row); else selectRow(row);
+    });
+    treeEl.addEventListener('dblclick', e=>{ const row = e.target.closest('.jp-row'); if (row && !e.target.closest('.jp-tw')) toggleRow(row); });
+    bindTreeKeys(treeEl, toggleRow, selectRow);
+
+    function setView(v){
+      view = v;
+      container.querySelectorAll('.segmented [data-view]').forEach(b=>b.setAttribute('aria-checked', String(b.dataset.view===v)));
+      $c('#jb2-out').hidden = v!=='code'; treeWrap.hidden = v!=='tree';
+      if (v==='code') setTimeout(()=>cmOut.refresh(), 0); else renderTree();
+    }
+    container.querySelectorAll('.segmented [data-view]').forEach(b=>b.addEventListener('click', ()=>setView(b.dataset.view)));
+    container.querySelector('.segmented').addEventListener('keydown', e=>{
+      if (e.key!=='ArrowLeft' && e.key!=='ArrowRight') return;
+      e.preventDefault(); setView(view==='code' ? 'tree' : 'code');
+      container.querySelector('.segmented [aria-checked="true"]').focus();
+    });
+
+    cmIn.on('change', debounce(()=>{ if (liveCb.checked) run(); }, 250));
+    [indentSel, sortCb].forEach(x=>x.addEventListener('change', ()=>run()));
+    liveCb.addEventListener('change', ()=>{ if (liveCb.checked) run(); });
+    $c('[data-a="format"]').addEventListener('click', ()=>run('format'));
+    $c('[data-a="minify"]').addEventListener('click', ()=>run('minify'));
+    $c('[data-a="repair"]').addEventListener('click', ()=>{
+      const src = cmIn.getValue();
+      if (!src.trim()){ toast('Nothing to repair'); return; }
+      try{ JSON.parse(src); toast('This JSON is already valid'); return; }catch(e){}
+      let fixed;
+      try{ fixed = repairJson(src); JSON.parse(fixed); }
+      catch(e){ toast('Repair could not fix this. The error message shows where it breaks.','err'); return; }
+      cmIn.setValue(JSON.stringify(JSON.parse(fixed), null, indentStr()));
+      run('format'); toast('Repaired. Undo with Ctrl+Z in the input.','ok');
+    });
+    $c('[data-a="sample"]').addEventListener('click', ()=>{ cmIn.setValue(SAMPLE); run('format'); });
+    $c('[data-a="clear"]').addEventListener('click', ()=>{ cmIn.setValue(''); selectedKey = null; run(); cmIn.focus(); });
+    $c('[data-a="copy"]').addEventListener('click', ()=>{ if (cmOut.getValue()) copyText(cmOut.getValue(), 'Output copied'); else toast('Nothing to copy yet'); });
+    $c('[data-a="download"]').addEventListener('click', ()=>{ if (cmOut.getValue()) download('formatted.json', cmOut.getValue(), 'application/json'); else toast('Nothing to download yet'); });
+    $c('[data-a="expand"]').addEventListener('click', ()=>{ openOverride.clear(); defaultDepth = Infinity; renderTree(); });
+    $c('[data-a="collapse"]').addEventListener('click', ()=>{ openOverride.clear(); defaultDepth = 1; renderTree(); });
+
+    container._importText = (text, name)=>{ cmIn.setValue(text); api.setTitle(name); run('format'); };
+    run('format');
+    setTimeout(()=>{ cmIn.refresh(); cmOut.refresh(); }, 30);
+    return {
+      getState: ()=>({value: cmIn.getValue(), indent: indentSel.value, sort: sortCb.checked, live: liveCb.checked, mode, view}),
+      setState: (s)=>{
+        cmIn.setValue(s.value||'');
+        if (s.indent) indentSel.value = s.indent;
+        sortCb.checked = !!s.sort; if (s.live!==undefined) liveCb.checked = !!s.live;
+        run(s.mode || 'format'); setView(s.view || 'code');
       }
     };
   }
@@ -2721,8 +3115,8 @@ async function loadNotesDeps(){
     loadScript('https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.10/contrib/auto-render.min.js'),
   ]);
   if (window.mermaid) mermaid.initialize({startOnLoad:false, theme:'base', themeVariables: themeKind()==='dark'
-    ? {darkMode:true, background:'#26221c', primaryColor:'#302b24', primaryTextColor:'#efe8da', primaryBorderColor:'#e3a53a', lineColor:'#b3a994', secondaryColor:'#3b352c', tertiaryColor:'#26221c'}
-    : {background:'#fffdf7', primaryColor:'#ebe4d4', primaryTextColor:'#26221b', primaryBorderColor:'#8f5200', lineColor:'#5a5242', secondaryColor:'#e3dbc8', tertiaryColor:'#fffdf7'}});
+    ? {darkMode:true, background:'#1f2329', primaryColor:'#272b33', primaryTextColor:'#e6e8eb', primaryBorderColor:'#5c98ff', lineColor:'#a9b0bb', secondaryColor:'#30353e', tertiaryColor:'#1f2329'}
+    : {background:'#ffffff', primaryColor:'#eef0f3', primaryTextColor:'#1a1e24', primaryBorderColor:'#1a66d9', lineColor:'#4a5360', secondaryColor:'#e7eaee', tertiaryColor:'#ffffff'}});
 }
 
 /* ---- Built-in note templates ---- */
@@ -2754,7 +3148,7 @@ registerTool({
   id:'notes-tool', name:'Markdown Notes', category:'Notes Workspace', icon:'✎',
   mount(container, api){
     const NOTES_KEY = 'toolbench_notes_v1';
-    const TAG_PALETTE = ['#e3a53a','#4fd18b','#f0616d','#fb923c','#a3e635','#d4b483','#ef7a6e','#34d399'];
+    const TAG_PALETTE = ['#5c98ff','#3fb950','#f85149','#d29922','#2bb5a8','#e5732e','#8d95a2','#db61a2'];
     function tagColor(tag){
       let h=0; for (let i=0;i<tag.length;i++) h = (h*31 + tag.charCodeAt(i))>>>0;
       return TAG_PALETTE[h % TAG_PALETTE.length];
@@ -3274,13 +3668,13 @@ registerTool({
       else if (mode==='txt') download(safeTitle+'.txt', activeNote.content, 'text/plain');
       else if (mode==='html'){
         const body = container.querySelector('#notes-preview-body').innerHTML;
-        download(safeTitle+'.html', `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(activeNote.title)}</title>\n<style>body{font-family:system-ui,sans-serif;max-width:760px;margin:40px auto;padding:0 20px;line-height:1.6;color:#26221b} pre{background:#f3eee3;padding:10px;border-radius:6px;overflow:auto} code{background:#ebe4d4;padding:1px 5px;border-radius:4px} table{border-collapse:collapse} a{color:#8f5200} td,th{border:1px solid #ddd;padding:6px 10px}</style>\n</head><body>${body}</body></html>`, 'text/html');
+        download(safeTitle+'.html', `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(activeNote.title)}</title>\n<style>body{font-family:system-ui,sans-serif;max-width:760px;margin:40px auto;padding:0 20px;line-height:1.6;color:#1a1e24} pre{background:#f5f6f8;padding:10px;border-radius:6px;overflow:auto} code{background:#eef0f3;padding:1px 5px;border-radius:4px} table{border-collapse:collapse} a{color:#1a66d9} td,th{border:1px solid #ddd;padding:6px 10px}</style>\n</head><body>${body}</body></html>`, 'text/html');
       }
       else if (mode==='print'){
         const body = container.querySelector('#notes-preview-body').innerHTML;
         const w = window.open('', '_blank');
         w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(activeNote.title)}</title>
-          <style>body{font-family:system-ui,sans-serif;max-width:760px;margin:30px auto;line-height:1.6}pre{background:#f3eee3;padding:10px;border-radius:6px;overflow:auto}code{background:#ebe4d4;padding:1px 5px;border-radius:4px}table{border-collapse:collapse}a{color:#8f5200} td,th{border:1px solid #ddd;padding:6px 10px}</style>
+          <style>body{font-family:system-ui,sans-serif;max-width:760px;margin:30px auto;line-height:1.6}pre{background:#f5f6f8;padding:10px;border-radius:6px;overflow:auto}code{background:#eef0f3;padding:1px 5px;border-radius:4px}table{border-collapse:collapse}a{color:#1a66d9} td,th{border:1px solid #ddd;padding:6px 10px}</style>
           </head><body>${body}<script>window.onload=()=>window.print()<\/script></body></html>`);
         w.document.close();
       }
@@ -3609,7 +4003,7 @@ registerTool({
         <div class="tool-body" style="flex-direction:column;overflow:auto">
           <div style="display:flex;gap:16px;padding:16px;flex-wrap:wrap">
             <div style="display:flex;flex-direction:column;gap:10px;align-items:center">
-              <input type="color" id="cl-picker" value="#e3a53a" style="width:110px;height:110px;border:none;border-radius:14px;cursor:pointer;background:none">
+              <input type="color" id="cl-picker" value="#1a66d9" style="width:110px;height:110px;border:none;border-radius:14px;cursor:pointer;background:none">
               <div id="cl-swatch" style="width:110px;height:36px;border-radius:8px;border:1px solid var(--border)"></div>
             </div>
             <div class="stack" style="flex:1;min-width:260px">
@@ -3623,7 +4017,7 @@ registerTool({
           <div class="card" style="margin:0 16px 16px"><h4>Palette</h4><div id="cl-palette" style="display:flex;flex-direction:column;gap:10px"></div></div>
           <div class="card" style="margin:0 16px 16px">
             <h4>Contrast checker</h4>
-            <div class="field-row"><label>Foreground</label><input type="color" id="cl-fg" value="#efe8da"><label style="margin-left:12px">Background</label><input type="color" id="cl-bg" value="#1a1713"></div>
+            <div class="field-row"><label>Foreground</label><input type="color" id="cl-fg" value="#1a1e24"><label style="margin-left:12px">Background</label><input type="color" id="cl-bg" value="#ffffff"></div>
             <div id="cl-contrast" style="padding:6px 0"></div>
           </div>
         </div>
@@ -3654,7 +4048,7 @@ registerTool({
       const hue2rgb=(p,q,t)=>{ if(t<0)t+=1; if(t>1)t-=1; if(t<1/6) return p+(q-p)*6*t; if(t<1/2) return q; if(t<2/3) return p+(q-p)*(2/3-t)*6; return p; };
       return { r:Math.round(hue2rgb(p,q,h+1/3)*255), g:Math.round(hue2rgb(p,q,h)*255), b:Math.round(hue2rgb(p,q,h-1/3)*255) };
     }
-    let current = hexToRgb('#e3a53a'), alpha = 100;
+    let current = hexToRgb('#1a66d9'), alpha = 100;
     function updateFields(skip){
       const hex = rgbToHex(current), hsl = rgbToHsl(current);
       if (skip!=='hex') container.querySelector('#cl-hex').value = hex;
@@ -4840,7 +5234,7 @@ registerTool({
         <div class="tool-body" style="flex-direction:column;overflow:auto">
           <div class="empty-note-state" id="ie-empty"><div style="font-size:26px">\u{1F5BC}</div><div>Open an image to start editing</div></div>
           <div id="ie-workarea" style="display:none;padding:14px;gap:14px;flex-direction:row;flex-wrap:wrap">
-            <div style="position:relative;flex:1;min-width:280px;display:flex;align-items:center;justify-content:center;background:repeating-conic-gradient(#3a352c 0% 25%, #2f2a23 0% 50%) 50%/16px 16px;border-radius:10px;border:1px solid var(--border);overflow:auto;max-height:60vh">
+            <div style="position:relative;flex:1;min-width:280px;display:flex;align-items:center;justify-content:center;background:repeating-conic-gradient(#30353e 0% 25%, #262a31 0% 50%) 50%/16px 16px;border-radius:10px;border:1px solid var(--border);overflow:auto;max-height:60vh">
               <div id="ie-canvas-wrap" style="position:relative;display:inline-block;line-height:0">
                 <canvas id="ie-canvas" style="max-width:100%;display:block"></canvas>
               </div>
