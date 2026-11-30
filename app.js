@@ -250,6 +250,7 @@ function ensurePaneMounted(tab){
     console.error(e);
   }
   initSplitters(pane);
+  initStackSplitters(pane);
   // mount() may return a bare cleanup function (legacy) or {cleanup, getState, setState} for clone support
   const normalized = typeof result === 'function' ? {cleanup: result} : (result || {});
   openInstances[tab.id] = {toolId: tab.toolId, container: pane, cleanup: normalized.cleanup||null, getState: normalized.getState||null, setState: normalized.setState||null};
@@ -298,6 +299,48 @@ function initSplitters(root){
         [[a,original[0]],[b,original[1]]].forEach(([n,s])=>{ if (s==null) n.removeAttribute('style'); else n.setAttribute('style', s); });
         refreshEditors();
       });
+    }
+  });
+}
+/* Stacked panes: a .vstack (column) gets a draggable horizontal divider between adjacent .vpane children.
+   Drag, or focus it and use Up/Down arrows (Shift for bigger steps). Double-click resets.
+   The divider sits right before the lower pane, so a tool can hide both together. */
+function initStackSplitters(root){
+  root.querySelectorAll('.vstack').forEach(stack=>{
+    if (stack.dataset.splittable) return;
+    const panes = Array.from(stack.children).filter(c=>c.classList.contains('vpane'));
+    if (panes.length < 2) return;
+    stack.dataset.splittable = '1';
+    for (let i=0;i<panes.length-1;i++){
+      const a = panes[i], b = panes[i+1];
+      const original = b.style.flex;
+      const bar = el('div',{class:'splitter-h', role:'separator', 'aria-orientation':'horizontal', tabindex:'0',
+        title:'Drag to resize, double-click to reset', 'aria-label':'Resize panes'});
+      b.before(bar);
+      const setHeight = (px)=>{
+        const total = a.getBoundingClientRect().height + b.getBoundingClientRect().height;
+        const min = Math.min(80, total/3);
+        px = Math.max(min, Math.min(total-min, px));
+        b.style.flex = '0 0 '+px+'px';
+        bar.setAttribute('aria-valuenow', String(Math.round(px/total*100)));
+      };
+      bar.addEventListener('pointerdown', e=>{
+        e.preventDefault(); bar.setPointerCapture(e.pointerId);
+        bar.classList.add('dragging'); document.body.classList.add('splitting-v');
+        const startY = e.clientY, startH = b.getBoundingClientRect().height;
+        const move = ev=>setHeight(startH - (ev.clientY - startY));
+        const up = ()=>{
+          bar.classList.remove('dragging'); document.body.classList.remove('splitting-v');
+          bar.removeEventListener('pointermove', move); bar.removeEventListener('pointerup', up); bar.removeEventListener('pointercancel', up);
+        };
+        bar.addEventListener('pointermove', move); bar.addEventListener('pointerup', up); bar.addEventListener('pointercancel', up);
+      });
+      bar.addEventListener('keydown', e=>{
+        if (e.key!=='ArrowUp' && e.key!=='ArrowDown') return;
+        e.preventDefault();
+        setHeight(b.getBoundingClientRect().height + (e.key==='ArrowUp'?1:-1) * (e.shiftKey?80:20));
+      });
+      bar.addEventListener('dblclick', ()=>{ b.style.flex = original; });
     }
   });
 }
@@ -562,10 +605,10 @@ async function shaBytes(algo, bytes){
 
 /* ---- Mini JSONPath: supports $, ., [], *, .., [n], [n:m], [?(@.x==y)] ----
    Not the full spec, but covers the common real-world queries. */
-function jsonPathQuery(data, path){
+function jsonPathQueryPaths(data, path){
   path = path.trim();
   if (!path) return [];
-  if (path === '$') return [data];
+  if (path === '$') return [{value:data, segs:[]}];
   const steps = [];
   let i = 0;
   if (path[0] === '$') i = 1;
@@ -598,37 +641,40 @@ function jsonPathQuery(data, path){
     }
     i++;
   }
-  let current = [data];
+  // Each result carries its location (segs: keys and array indexes) so the tree can highlight
+  // exactly the matched node instead of every node with an equal value.
+  let current = [{value:data, segs:[]}];
+  const kids = n=>Array.isArray(n.value) ? n.value.map((v,k)=>({value:v, segs:n.segs.concat(k)}))
+    : (n.value && typeof n.value==='object' ? Object.keys(n.value).map(k=>({value:n.value[k], segs:n.segs.concat(k)})) : []);
   for (const step of steps){
     const next = [];
     for (const node of current){
+      const v = node.value;
       if (step.type === 'child'){
-        if (step.name === '*'){
-          if (node && typeof node==='object') Object.values(node).forEach(v=>next.push(v));
-        } else if (node && typeof node === 'object' && step.name in node){
-          next.push(node[step.name]);
+        if (step.name === '*') kids(node).forEach(c=>next.push(c));
+        else if (v && typeof v === 'object' && step.name in v){
+          next.push({value:v[step.name], segs:node.segs.concat(Array.isArray(v) ? +step.name : step.name)});
         }
       } else if (step.type === 'wild'){
-        if (Array.isArray(node)) node.forEach(v=>next.push(v));
-        else if (node && typeof node === 'object') Object.values(node).forEach(v=>next.push(v));
+        kids(node).forEach(c=>next.push(c));
       } else if (step.type === 'indexList'){
         step.list.forEach(k=>{
-          if (Array.isArray(node) && !isNaN(+k)) { if (node[+k]!==undefined) next.push(node[+k]); }
-          else if (node && typeof node==='object' && k in node) next.push(node[k]);
+          if (Array.isArray(v) && !isNaN(+k)) { if (v[+k]!==undefined) next.push({value:v[+k], segs:node.segs.concat(+k)}); }
+          else if (v && typeof v==='object' && k in v) next.push({value:v[k], segs:node.segs.concat(k)});
         });
       } else if (step.type === 'slice'){
-        if (Array.isArray(node)) node.slice(step.from, step.to).forEach(v=>next.push(v));
+        if (Array.isArray(v)){
+          const len = v.length, norm = (x,d)=>x===undefined ? d : (x<0 ? Math.max(0,len+x) : Math.min(x,len));
+          for (let k=norm(step.from,0); k<norm(step.to,len); k++) next.push({value:v[k], segs:node.segs.concat(k)});
+        }
       } else if (step.type === 'recursive'){
-        (function walk(n){
-          next.push(n);
-          if (n && typeof n==='object') Object.values(n).forEach(walk);
-        })(node);
+        (function walk(n){ next.push(n); kids(n).forEach(walk); })(node);
       } else if (step.type === 'filter'){
-        const arr = Array.isArray(node) ? node : (node && typeof node==='object' ? Object.values(node) : []);
-        arr.forEach(item=>{
+        kids(node).forEach(item=>{
           try{
-            const expr = step.expr.replace(/@\.([A-Za-z0-9_]+)/g, (_,p)=>`(${JSON.stringify(item)})[${JSON.stringify(p)}]`)
-                                    .replace(/@/g, JSON.stringify(item));
+            const json = JSON.stringify(item.value);
+            const expr = step.expr.replace(/@\.([A-Za-z0-9_]+)/g, (_,p)=>`(${json})[${JSON.stringify(p)}]`)
+                                    .replace(/@/g, json);
             if (Function('"use strict";return ('+expr+')')()) next.push(item);
           }catch(e){ /* skip invalid filter items */ }
         });
@@ -638,6 +684,7 @@ function jsonPathQuery(data, path){
   }
   return current;
 }
+function jsonPathQuery(data, path){ return jsonPathQueryPaths(data, path).map(n=>n.value); }
 
 /* ---- Simple LCS-based line diff ---- */
 function lineDiff(a, b){
@@ -660,7 +707,21 @@ function lineDiff(a, b){
 
 /* =========================================================================
    TOOL: JSON Path Finder
+   Layout follows the classic path-finder pattern: JSON on the left, a clickable
+   tree on the right, and one path bar on top. Clicking a node writes its path;
+   typing a JSONPath highlights what it matches.
    ========================================================================= */
+const JP_IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/;
+/* Path text for a list of keys/indexes. style '$' gives JSONPath, 'x' gives a JavaScript accessor. */
+function jsonPathString(segs, style){
+  let out = style==='x' ? 'x' : '$';
+  for (const s of segs){
+    if (typeof s==='number') out += '['+s+']';
+    else if (JP_IDENT.test(s)) out += '.'+s;
+    else out += '['+JSON.stringify(s)+']';
+  }
+  return out;
+}
 registerTool({
   id:'json-tool', name:'JSON Path Finder', category:'Core Tools', icon:'{ }',
   mount(container, api){
@@ -673,39 +734,69 @@ registerTool({
           <button class="btn ghost" data-a="clear">Clear</button>
           <label class="toggle-row"><input type="checkbox" id="json-wrap"> Wrap</label>
           <span class="grow"></span>
-          <button class="btn" data-a="copy">Copy</button>
+          <button class="btn" data-a="copy">Copy JSON</button>
           <button class="btn" data-a="download">Download</button>
+        </div>
+        <div class="jp-pathbar">
+          <label for="json-path">Path</label>
+          <input class="mini jp-path-input" id="json-path" spellcheck="false" autocomplete="off"
+            placeholder="Click a node in the tree, or type a JSONPath such as $.store.book[*].author">
+          <span class="pill" id="json-path-count" aria-live="polite"></span>
+          <select class="mini" id="json-style" aria-label="Path style" title="Path style">
+            <option value="$">JSONPath ($)</option>
+            <option value="x">JavaScript (x)</option>
+          </select>
+          <button class="btn" data-a="copy-path">Copy path</button>
         </div>
         <div class="err-banner" id="json-err"></div>
         <div class="tool-body">
-          <div class="split" style="flex:1.2">
-            <div class="split-header"><span>Editor</span><span class="grow"></span><span class="pill" id="json-pill">idle</span></div>
+          <div class="split" style="flex:1">
+            <div class="split-header"><span>JSON</span><span class="grow"></span><span class="pill" id="json-pill">idle</span></div>
             <div class="cm-wrap" id="json-cm"></div>
           </div>
           <div class="split" style="flex:1">
             <div class="split-header">
-              <span>JSONPath</span>
-              <input class="mini grow" id="json-path" placeholder="$.store.book[*].author" style="margin-left:8px">
-              <span class="pill ok" id="json-path-count">0 matches</span>
+              <span>Tree</span><span class="grow"></span>
+              <button class="btn ghost jp-hbtn" data-a="expand">Expand all</button>
+              <button class="btn ghost jp-hbtn" data-a="collapse">Collapse all</button>
             </div>
-            <div class="tree" id="json-tree" style="flex:0 0 60%;border-bottom:1px solid var(--border);overflow:auto;"></div>
-            <div class="split-header">Matches</div>
-            <div class="result-box" id="json-matches" style="flex:0 0 auto;max-height:30%;"></div>
+            <div class="vstack">
+              <div class="vpane jp-tree-pane">
+                <div class="jp-tree" id="json-tree" role="tree" aria-label="JSON tree"></div>
+                <div class="jp-selected" id="json-selected" hidden></div>
+              </div>
+              <div class="vpane jp-matches-pane" id="json-matches-pane" style="flex:0 0 32%" hidden>
+                <div class="split-header"><span>Matches</span><span class="grow"></span>
+                  <button class="btn ghost jp-hbtn" data-a="copy-matches">Copy all</button>
+                  <button class="icon-btn" data-a="close-matches" title="Hide matches" aria-label="Hide matches">&#10005;</button>
+                </div>
+                <div class="jp-matches" id="json-matches"></div>
+              </div>
+            </div>
           </div>
         </div>
       </div>`;
-    const cm = CodeMirror(container.querySelector('#json-cm'), {
+    const $c = sel=>container.querySelector(sel);
+    const cm = CodeMirror($c('#json-cm'), {
       mode:'application/json', lineNumbers:true, theme: cmTheme(),
       value:'{\n  "store": {\n    "book": [\n      {"title": "Sapiens", "author": "Yuval Noah Harari", "price": 24.5},\n      {"title": "Clean Code", "author": "Robert C. Martin", "price": 32.0}\n    ]\n  }\n}',
       indentUnit: STATE.indent, tabSize: STATE.indent, viewportMargin: 60
     });
+    const treeEl = $c('#json-tree'), pathInput = $c('#json-path'), styleSel = $c('#json-style');
+    const matchesPane = $c('#json-matches-pane'), selectedEl = $c('#json-selected');
     let lastParsed = null;
+    let defaultDepth = Infinity;       // nodes shallower than this start open
+    const openOverride = new Map();    // path key -> true/false, set by the user
+    let matchKeys = new Set();         // path keys of current matches
+    let selectedKey = null;            // path key of the selected node
+    let lastMatches = [];
+    const rowInfo = new WeakMap();     // row element -> {segs, value}
+    const keyOf = segs=>JSON.stringify(segs);
 
     /* ---- bracket matching (JSON-aware: ignores brackets inside string values) ---- */
     let bracketPairs = [], bracketMarks = [];
     function computeBracketPairs(text){
-      const pairs = [];
-      const stack = [];
+      const pairs = [], stack = [];
       let inString = false, escape = false;
       for (let i=0;i<text.length;i++){
         const c = text[i];
@@ -742,115 +833,274 @@ registerTool({
     }
 
     function setPill(ok, msg){
-      const p = container.querySelector('#json-pill');
+      const p = $c('#json-pill');
       p.textContent = ok ? 'Valid JSON' : 'Invalid';
       p.className = 'pill ' + (ok?'ok':'err');
-      const bnr = container.querySelector('#json-err');
+      const bnr = $c('#json-err');
       if (!ok){ bnr.textContent = msg; bnr.classList.add('show'); } else bnr.classList.remove('show');
       api.setStatus(ok?'Valid JSON':'JSON error', ok);
     }
-    function tryParse(){
-      try{ lastParsed = JSON.parse(cm.getValue()); setPill(true); renderTree(); return true; }
-      catch(e){ lastParsed = null; setPill(false, e.message); container.querySelector('#json-tree').innerHTML=''; return false; }
+    function countNodes(v, cap){
+      let n = 0;
+      (function walk(x){ if (n>cap) return; n++; if (x && typeof x==='object') for (const k in x){ walk(x[k]); if (n>cap) return; } })(v);
+      return n;
     }
-    function valNode(v){
-      if (v===null) return `<span class="null">null</span>`;
-      if (typeof v==='string') return `<span class="str">"${escapeHtml(v)}"</span>`;
-      if (typeof v==='number') return `<span class="num">${v}</span>`;
-      if (typeof v==='boolean') return `<span class="bool">${v}</span>`;
+    function tryParse(){
+      const text = cm.getValue();
+      if (!text.trim()){
+        lastParsed = null; $c('#json-err').classList.remove('show');
+        const p = $c('#json-pill'); p.textContent = 'Empty'; p.className = 'pill';
+        renderTree(); return false;
+      }
+      try{
+        lastParsed = JSON.parse(text); setPill(true);
+        // Big documents open two levels deep so the first render stays fast; children render on expand.
+        if (defaultDepth !== 1) defaultDepth = countNodes(lastParsed, 2000) > 2000 ? 2 : Infinity;
+        return true;
+      }catch(e){ lastParsed = null; setPill(false, e.message); renderTree(); return false; }
+    }
+
+    /* ---- tree ---- */
+    function isOpen(segs){
+      const k = keyOf(segs);
+      return openOverride.has(k) ? openOverride.get(k) : segs.length < defaultDepth;
+    }
+    function leafHtml(v){
+      if (v===null) return '<span class="null">null</span>';
+      if (typeof v==='string') return '<span class="str">"'+escapeHtml(v)+'"</span>';
+      if (typeof v==='number') return '<span class="num">'+v+'</span>';
+      if (typeof v==='boolean') return '<span class="bool">'+v+'</span>';
       return '';
     }
-    function buildTree(v, matchedSet){
-      if (v && typeof v==='object'){
-        const isArr = Array.isArray(v);
-        const entries = isArr ? v.map((x,i)=>[i,x]) : Object.entries(v);
-        const wrap = el('span',{});
-        const toggle = el('span',{class:'toggle'},'▾');
-        wrap.appendChild(toggle);
-        wrap.appendChild(document.createTextNode(isArr?'[':'{'));
-        const ul = el('ul',{});
-        entries.forEach(([k,val])=>{
-          const li = el('li',{});
-          if (matchedSet.has(val) && val && typeof val==='object') li.classList.add('match');
-          const keySpan = isArr ? '' : `<span class="key">"${escapeHtml(k)}"</span>: `;
-          li.innerHTML = keySpan;
-          if (val && typeof val==='object'){ li.appendChild(buildTree(val, matchedSet)); }
-          else {
-            const leafMatched = matchedSet.__prims && matchedSet.__prims.has(JSON.stringify(val));
-            const span = el('span',{class: leafMatched?'match':''}); span.innerHTML = valNode(val);
-            li.appendChild(span);
-          }
-          ul.appendChild(li);
-        });
-        wrap.appendChild(ul);
-        wrap.appendChild(document.createTextNode(isArr?']':'}'));
-        toggle.addEventListener('click', ()=>{
-          const hidden = ul.style.display==='none';
-          ul.style.display = hidden?'block':'none';
-          toggle.textContent = hidden?'▾':'▸';
-        });
-        return wrap;
+    function buildNode(value, segs, label){
+      const isObj = value && typeof value==='object';
+      const k = keyOf(segs);
+      const li = el('li',{role:'none'});
+      const row = el('div',{class:'jp-row', role:'treeitem', tabindex:'-1', 'aria-level':String(segs.length+1)});
+      rowInfo.set(row, {segs, value});
+      if (matchKeys.has(k)) row.classList.add('is-match');
+      if (selectedKey===k){ row.classList.add('is-selected'); row.setAttribute('aria-selected','true'); }
+      const tw = el('span',{class:'jp-tw','aria-hidden':'true'}, isObj ? '▸' : '');
+      row.appendChild(tw);
+      let head = '';
+      if (label===null) head = '<span class="jp-root">'+(styleSel.value==='x'?'x':'$')+'</span>';
+      else if (typeof label==='number') head = '<span class="jp-idx">'+label+'</span>';
+      else head = '<span class="key">'+escapeHtml(label)+'</span>';
+      if (isObj){
+        const n = Array.isArray(value) ? value.length : Object.keys(value).length;
+        head += ' <span class="jp-sum">'+(Array.isArray(value) ? '['+n+']' : '{'+n+'}')+'</span>';
+      } else head += '<span class="jp-colon">:</span> '+leafHtml(value);
+      row.insertAdjacentHTML('beforeend', head);
+      li.appendChild(row);
+      if (isObj){
+        const open = isOpen(segs);
+        row.setAttribute('aria-expanded', String(open));
+        if (open) li.appendChild(buildChildren(value, segs));
       }
-      const s = el('span',{}); s.innerHTML = valNode(v); return s;
+      return li;
     }
-    function renderTree(matches){
-      const holder = container.querySelector('#json-tree');
-      holder.innerHTML = '';
-      if (lastParsed===null) return;
-      const matchedSet = new Set((matches||[]).filter(m=>m && typeof m==='object'));
-      matchedSet.__prims = new Set((matches||[]).filter(m=>!(m && typeof m==='object')).map(m=>JSON.stringify(m)));
-      holder.appendChild(buildTree(lastParsed, matchedSet));
+    function buildChildren(value, segs){
+      const ul = el('ul',{role:'group'});
+      const entries = Array.isArray(value) ? value.map((v,i)=>[i,v]) : Object.keys(value).map(k=>[k,value[k]]);
+      const frag = document.createDocumentFragment();
+      entries.forEach(([k,v])=>frag.appendChild(buildNode(v, segs.concat(k), k)));
+      ul.appendChild(frag);
+      return ul;
+    }
+    function renderTree(){
+      const scroll = treeEl.scrollTop;
+      treeEl.innerHTML = '';
+      if (lastParsed===null){
+        treeEl.innerHTML = '<p class="jp-empty">'+(cm.getValue().trim()
+          ? 'The tree appears once the JSON on the left is valid.'
+          : 'Paste JSON on the left, or use Load sample. Click any node here to get its path.')+'</p>';
+        renderSelected(); return;
+      }
+      const ul = el('ul',{role:'none'});
+      ul.appendChild(buildNode(lastParsed, [], null));
+      treeEl.appendChild(ul);
+      treeEl.scrollTop = scroll;
+      const focusRow = treeEl.querySelector('.jp-row.is-selected') || treeEl.querySelector('.jp-row');
+      if (focusRow) focusRow.tabIndex = 0;
+      renderSelected();
+    }
+    function toggleRow(row, force){
+      const info = rowInfo.get(row);
+      if (!info || !(info.value && typeof info.value==='object')) return;
+      const li = row.parentElement;
+      const open = force===undefined ? row.getAttribute('aria-expanded')!=='true' : force;
+      openOverride.set(keyOf(info.segs), open);
+      row.setAttribute('aria-expanded', String(open));
+      const ul = li.querySelector(':scope > ul');
+      if (open && !ul) li.appendChild(buildChildren(info.value, info.segs));
+      if (!open && ul) ul.remove();
+    }
+    function setAll(open){
+      openOverride.clear();
+      defaultDepth = open ? Infinity : 1;
+      renderTree();
+    }
+    function revealPath(segs){
+      for (let i=0;i<segs.length;i++) openOverride.set(keyOf(segs.slice(0,i)), true);
+    }
+
+    /* ---- selection and path ---- */
+    function getByPath(segs){ let v = lastParsed; for (const s of segs) v = v==null ? undefined : v[s]; return v; }
+    function typeName(v){ return v===null ? 'null' : Array.isArray(v) ? 'array' : typeof v; }
+    function renderSelected(){
+      if (selectedKey===null || lastParsed===null){ selectedEl.hidden = true; return; }
+      const segs = JSON.parse(selectedKey), v = getByPath(segs);
+      if (v===undefined){ selectedEl.hidden = true; return; }
+      const t = typeName(v);
+      const size = t==='array' ? v.length+' items' : t==='object' ? Object.keys(v).length+' keys' : t==='string' ? v.length+' chars' : '';
+      selectedEl.hidden = false;
+      selectedEl.innerHTML = '';
+      selectedEl.append(
+        el('span',{class:'jp-type'}, t + (size ? ', '+size : '')),
+        el('code',{class:'jp-preview'}, (t==='object'||t==='array') ? JSON.stringify(v).slice(0,160) : JSON.stringify(v).slice(0,400)),
+        el('button',{class:'btn ghost jp-hbtn', type:'button', onclick:()=>copyText(typeof v==='string' ? v : JSON.stringify(v,null,STATE.indent),'Value copied')}, 'Copy value'));
+    }
+    function selectSegs(segs, {fromClick=false, focus=false}={}){
+      selectedKey = keyOf(segs);
+      pathInput.value = jsonPathString(segs, styleSel.value);
+      matchKeys = new Set([selectedKey]);
+      lastMatches = [];
+      matchesPane.hidden = true; syncMatchesSplitter();
+      setCount(null);
+      revealPath(segs);
+      renderTree();
+      const row = treeEl.querySelector('.jp-row.is-selected');
+      if (row){
+        treeEl.querySelectorAll('.jp-row[tabindex="0"]').forEach(r=>r.tabIndex=-1);
+        row.tabIndex = 0;
+        if (!fromClick) row.scrollIntoView({block:'nearest'});
+        if (focus) row.focus();
+      }
+    }
+    function setCount(n){
+      const c = $c('#json-path-count');
+      if (n===null){ c.textContent = ''; c.hidden = true; return; }
+      c.hidden = false;
+      c.textContent = n + (n===1 ? ' match' : ' matches');
+      c.className = 'pill ' + (n ? 'ok' : 'err');
+    }
+    function syncMatchesSplitter(){
+      const bar = matchesPane.previousElementSibling;
+      if (bar && bar.classList.contains('splitter-h')) bar.hidden = matchesPane.hidden;
     }
     function runPath(){
-      const path = container.querySelector('#json-path').value;
-      const countEl = container.querySelector('#json-path-count');
-      const matchesEl = container.querySelector('#json-matches');
-      if (lastParsed===null){ countEl.textContent='0 matches'; matchesEl.innerHTML=''; return; }
-      if (!path.trim()){ countEl.textContent='0 matches'; matchesEl.innerHTML=''; renderTree(); return; }
-      let matches = [];
-      try{ matches = jsonPathQuery(lastParsed, path); }catch(e){ /* keep empty on bad path */ }
-      countEl.textContent = matches.length + ' match' + (matches.length===1?'':'es');
-      countEl.className = 'pill ' + (matches.length?'ok':'err');
-      matchesEl.innerHTML = '';
-      matches.slice(0,200).forEach((m,i)=>{
-        const row = el('div',{style:'display:flex;gap:8px;align-items:flex-start;padding:3px 0;border-bottom:1px solid var(--border-soft)'});
-        row.appendChild(el('span',{style:'color:var(--text-dim);min-width:26px'}, '#'+i));
-        const val = el('span',{style:'flex:1;word-break:break-all'}, JSON.stringify(m));
-        row.appendChild(val);
-        const cp = el('span',{class:'icon-btn', title:'Copy', onclick:()=>copyText(JSON.stringify(m,null,2))}, '⧉');
-        row.appendChild(cp);
-        matchesEl.appendChild(row);
-      });
-      renderTree(matches);
+      let path = pathInput.value.trim();
+      if (path[0]==='x') path = '$' + path.slice(1);   // JavaScript style queries run as JSONPath
+      if (lastParsed===null || !path){
+        matchKeys = new Set(); lastMatches = []; selectedKey = null;
+        setCount(null); matchesPane.hidden = true; syncMatchesSplitter(); renderTree(); return;
+      }
+      let found = [];
+      try{ found = jsonPathQueryPaths(lastParsed, path); }catch(e){ found = []; }
+      lastMatches = found;
+      matchKeys = new Set(found.map(m=>keyOf(m.segs)));
+      selectedKey = found.length===1 ? keyOf(found[0].segs) : null;
+      found.slice(0,200).forEach(m=>revealPath(m.segs));
+      setCount(found.length);
+      renderMatches();
+      renderTree();
+      const first = treeEl.querySelector('.jp-row.is-match');
+      if (first) first.scrollIntoView({block:'nearest'});
     }
-    cm.on('change', debounce(()=>{ tryParse(); runPath(); bracketPairs = computeBracketPairs(cm.getValue()); updateBracketHighlight(); }, 220));
+    function renderMatches(){
+      const box = $c('#json-matches');
+      box.innerHTML = '';
+      matchesPane.hidden = lastMatches.length < 2 && !(lastMatches.length===0 && pathInput.value.trim());
+      syncMatchesSplitter();
+      if (!lastMatches.length){ box.appendChild(el('p',{class:'jp-empty'}, 'Nothing matches this path. Check the key names, or click a node in the tree to start from a real path.')); return; }
+      lastMatches.slice(0,500).forEach(m=>{
+        const b = el('button',{type:'button', class:'jp-match', title:'Show in tree'},
+          el('span',{class:'jp-match-path'}, jsonPathString(m.segs, styleSel.value)),
+          el('span',{class:'jp-match-val'}, JSON.stringify(m.value).slice(0,200)));
+        b.addEventListener('click', ()=>{
+          selectedKey = keyOf(m.segs); revealPath(m.segs); renderTree();
+          const row = treeEl.querySelector('.jp-row.is-selected'); if (row) row.scrollIntoView({block:'nearest'});
+        });
+        box.appendChild(b);
+      });
+      if (lastMatches.length>500) box.appendChild(el('p',{class:'jp-empty'}, 'Showing the first 500 of '+lastMatches.length+' matches.'));
+    }
+
+    /* ---- tree events: click to select, twisty or double-click to toggle, arrow keys to move ---- */
+    treeEl.addEventListener('click', e=>{
+      const row = e.target.closest('.jp-row'); if (!row) return;
+      if (e.target.closest('.jp-tw')){ toggleRow(row); return; }
+      selectSegs(rowInfo.get(row).segs, {fromClick:true, focus:true});
+    });
+    treeEl.addEventListener('dblclick', e=>{
+      const row = e.target.closest('.jp-row'); if (row && !e.target.closest('.jp-tw')) toggleRow(row);
+    });
+    treeEl.addEventListener('keydown', e=>{
+      const row = e.target.closest('.jp-row'); if (!row) return;
+      const rows = Array.from(treeEl.querySelectorAll('.jp-row'));
+      const i = rows.indexOf(row);
+      const move = r=>{ if (!r) return; row.tabIndex = -1; r.tabIndex = 0; r.focus(); r.scrollIntoView({block:'nearest'}); };
+      const info = rowInfo.get(row), expandable = info.value && typeof info.value==='object';
+      if (e.key==='ArrowDown') move(rows[i+1]);
+      else if (e.key==='ArrowUp') move(rows[i-1]);
+      else if (e.key==='Home') move(rows[0]);
+      else if (e.key==='End') move(rows[rows.length-1]);
+      else if (e.key==='ArrowRight'){
+        if (expandable && row.getAttribute('aria-expanded')!=='true') toggleRow(row, true);
+        else move(rows[i+1]);
+      } else if (e.key==='ArrowLeft'){
+        if (expandable && row.getAttribute('aria-expanded')==='true') toggleRow(row, false);
+        else { const parent = row.parentElement.parentElement.closest('li'); move(parent && parent.querySelector(':scope > .jp-row')); }
+      } else if (e.key==='Enter' || e.key===' ') selectSegs(info.segs, {focus:true});
+      else return;
+      e.preventDefault();
+    });
+
+    cm.on('change', debounce(()=>{
+      tryParse(); runPath();
+      bracketPairs = computeBracketPairs(cm.getValue()); updateBracketHighlight();
+    }, 220));
     cm.on('cursorActivity', updateBracketHighlight);
-    container.querySelector('#json-path').addEventListener('input', debounce(runPath, 150));
-    const jsonWrapCb = container.querySelector('#json-wrap');
+    pathInput.addEventListener('input', debounce(runPath, 150));
+    pathInput.addEventListener('keydown', e=>{ if (e.key==='Enter'){ e.preventDefault(); runPath(); } });
+    styleSel.addEventListener('change', ()=>{
+      if (selectedKey!==null) pathInput.value = jsonPathString(JSON.parse(selectedKey), styleSel.value);
+      renderTree(); if (!matchesPane.hidden) renderMatches();
+    });
+    const jsonWrapCb = $c('#json-wrap');
     jsonWrapCb.addEventListener('change', ()=>{ cm.setOption('lineWrapping', jsonWrapCb.checked); setTimeout(()=>cm.refresh(),10); });
 
-    container.querySelector('[data-a="format"]').addEventListener('click', ()=>{
+    $c('[data-a="format"]').addEventListener('click', ()=>{
       if (tryParse()) { cm.setValue(JSON.stringify(lastParsed, null, STATE.indent)); toast('Formatted','ok'); }
     });
-    container.querySelector('[data-a="minify"]').addEventListener('click', ()=>{
+    $c('[data-a="minify"]').addEventListener('click', ()=>{
       if (tryParse()) { cm.setValue(JSON.stringify(lastParsed)); toast('Minified','ok'); }
     });
-    container.querySelector('[data-a="clear"]').addEventListener('click', ()=>{ cm.setValue(''); tryParse(); });
-    container.querySelector('[data-a="sample"]').addEventListener('click', ()=>{
-      cm.setValue('{\n  "users": [\n    {"id": 1, "name": "Ada", "roles": ["admin","dev"]},\n    {"id": 2, "name": "Grace", "roles": ["dev"]}\n  ],\n  "count": 2\n}');
+    $c('[data-a="clear"]').addEventListener('click', ()=>{ cm.setValue(''); pathInput.value=''; tryParse(); runPath(); cm.focus(); });
+    $c('[data-a="sample"]').addEventListener('click', ()=>{
+      cm.setValue('{\n  "users": [\n    {"id": 1, "name": "Ada", "roles": ["admin","dev"], "address": {"city": "London", "zip": "N1"}},\n    {"id": 2, "name": "Grace", "roles": ["dev"], "address": {"city": "New York", "zip": "10001"}}\n  ],\n  "count": 2,\n  "next page": null\n}');
     });
-    container.querySelector('[data-a="copy"]').addEventListener('click', ()=>copyText(cm.getValue()));
-    container.querySelector('[data-a="download"]').addEventListener('click', ()=>download('data.json', cm.getValue(), 'application/json'));
+    $c('[data-a="copy"]').addEventListener('click', ()=>copyText(cm.getValue()));
+    $c('[data-a="download"]').addEventListener('click', ()=>download('data.json', cm.getValue(), 'application/json'));
+    $c('[data-a="copy-path"]').addEventListener('click', ()=>{
+      if (pathInput.value.trim()) copyText(pathInput.value.trim(), 'Path copied');
+      else toast('Click a node in the tree first');
+    });
+    $c('[data-a="expand"]').addEventListener('click', ()=>setAll(true));
+    $c('[data-a="collapse"]').addEventListener('click', ()=>setAll(false));
+    $c('[data-a="copy-matches"]').addEventListener('click', ()=>copyText(JSON.stringify(lastMatches.map(m=>m.value), null, STATE.indent), 'Matches copied'));
+    $c('[data-a="close-matches"]').addEventListener('click', ()=>{ matchesPane.hidden = true; syncMatchesSplitter(); });
 
-    container._importText = (text, name)=>{ cm.setValue(text); api.setTitle(name); tryParse(); };
-    tryParse();
+    container._importText = (text, name)=>{ cm.setValue(text); api.setTitle(name); tryParse(); runPath(); };
+    tryParse(); renderTree();
     bracketPairs = computeBracketPairs(cm.getValue());
     updateBracketHighlight();
-    setTimeout(()=>cm.refresh(), 30);
+    setTimeout(()=>{ cm.refresh(); syncMatchesSplitter(); }, 30);
     return {
-      getState: ()=>({value: cm.getValue(), path: container.querySelector('#json-path').value, wrap: jsonWrapCb.checked}),
+      getState: ()=>({value: cm.getValue(), path: pathInput.value, wrap: jsonWrapCb.checked, style: styleSel.value}),
       setState: (s)=>{
-        cm.setValue(s.value||''); container.querySelector('#json-path').value = s.path||'';
+        cm.setValue(s.value||''); pathInput.value = s.path||'';
+        if (s.style) styleSel.value = s.style;
         jsonWrapCb.checked = !!s.wrap; cm.setOption('lineWrapping', jsonWrapCb.checked);
         tryParse(); runPath();
       }
