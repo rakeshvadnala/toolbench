@@ -4,6 +4,13 @@ All notable changes to this project will be documented here.
 
 ## Unreleased
 
+### Changed: SQL Formatter has input and output side by side
+- Input on the left, formatted output on the right with a draggable divider, so your original SQL is never overwritten. Output updates as you type (Live, on by default) and whenever an option changes.
+- Options: dialect (Standard SQL, MySQL, PostgreSQL, SQL Server, Oracle, SQLite), indent (2 spaces, 4 spaces, tab) and keyword case (UPPERCASE, lowercase, as typed). Copy and Download take the output.
+- New formatter built on a tokenizer: strings, quoted identifiers and comments are left exactly as written (keywords inside `'quotes'` are no longer uppercased, comments are no longer dropped). Each clause starts a line with its contents indented, list commas break lines, subqueries and CASE blocks indent, and function calls, `IN (...)` lists and `OVER (...)` windows stay on one line. Handles CTEs, set operations, `JOIN ... USING`, `CREATE TABLE` column lists, MySQL `ON DUPLICATE KEY UPDATE` and `#` comments, PostgreSQL `::` casts and `$$` strings, and SQL Server `[brackets]`. Formatting already formatted SQL gives the same result.
+- Minify keeps comments (line comments become `/* */` so nothing after them is lost).
+- Unclosed strings, comments and parentheses show a warning instead of silently producing odd output.
+
 ### Changed: XML Path Finder works like JSON Path Finder
 - Same layout: XML on the left, a clickable tree on the right, one XPath bar on top. Click any element, attribute, text or comment to get its XPath, with Copy path and a preview of the selected value (Copy value).
 - Two path styles: Indexed (`/store/book[2]/title`) points at that one node; Generic (`/store/book/title`) matches every node like it. Prefixed namespaces (`dc:title`) and default namespaces (`*[local-name()='title']`) produce paths that evaluate correctly.
