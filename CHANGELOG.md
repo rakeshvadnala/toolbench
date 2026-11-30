@@ -4,6 +4,14 @@ All notable changes to this project will be documented here.
 
 ## Unreleased
 
+### Changed: JSON Path Finder works like a path finder
+- Click any node in the tree to get its path in the new path bar at the top, with Copy path and a preview of the selected value (Copy value). Paths come out as JSONPath (`$.store.book[0].title`) or as a JavaScript accessor (`x.store.book[0].title`); keys that need quoting use brackets (`$["next page"]`).
+- The tree shows one node per row with item counts on arrays and objects, indent guides, Expand all and Collapse all, and full keyboard control (arrows, Home, End, Enter). Large documents open two levels deep and render deeper levels on demand.
+- Typing a JSONPath highlights exactly the matched nodes (not every node with an equal value) and lists them in a Matches pane. The pane only shows when a query matches several nodes or none, and its divider can be dragged, moved with Up/Down, or double-clicked to reset.
+
+### Fixed: code editors fill their pane
+- Editors in JSON Path Finder, XML Path Finder, SQL Formatter, Markdown Notes and the JS/CSS Beautifier stopped at 300px and left an empty block below. They now fill the pane at any window height.
+
 ### Changed: no blue or purple anywhere
 - Replaced the Blueprint theme with Ember. Code and tree syntax colors, note code blocks, diagram colors, exported HTML, link colors and the color-tool defaults now use warm hues only. The app icons and favicons are redrawn in brass on graphite (same bracket mark). Blue-tinted emoji icons were replaced with plain glyphs.
 

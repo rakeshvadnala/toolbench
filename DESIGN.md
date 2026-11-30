@@ -13,7 +13,7 @@ Five themes, each a neutral ramp plus one accent: Graphite (default, brass), Emb
 - Type: IBM Plex Sans for UI, IBM Plex Mono for code, Fraunces only for the wordmark, the empty state heading, modal titles and note headings.
 - Shapes: 3 to 9px radius, hard 1px borders, no pills.
 - Motif: a ruler strip under the topbar.
-- Dividers between side-by-side panes can be dragged (or moved with arrow keys; double-click resets).
+- Dividers between side-by-side panes, and between stacked panes (`.vstack` / `.vpane`), can be dragged (or moved with arrow keys; double-click resets).
 - Shadow only on things that float (palette, modal, toast, mobile drawer). No blur, glow, gradients or background patterns.
 
 ## Open items for the owner
