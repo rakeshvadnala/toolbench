@@ -4,6 +4,14 @@ All notable changes to this project will be documented here.
 
 ## Unreleased
 
+### Changed: XML Path Finder works like JSON Path Finder
+- Same layout: XML on the left, a clickable tree on the right, one XPath bar on top. Click any element, attribute, text or comment to get its XPath, with Copy path and a preview of the selected value (Copy value).
+- Two path styles: Indexed (`/store/book[2]/title`) points at that one node; Generic (`/store/book/title`) matches every node like it. Prefixed namespaces (`dc:title`) and default namespaces (`*[local-name()='title']`) produce paths that evaluate correctly.
+- Typing an XPath highlights the matched nodes in the tree and lists them in a Matches pane with a draggable divider. Functions such as `count(//book)` show their result; a syntax error says so instead of failing silently. Parse errors show the actual message without the browser's page boilerplate.
+
+### Fixed: large documents in both path finders
+- Long child lists render 500 at a time with a Show more button, so a 20,000-item array or element list opens in under a second. Matched and selected nodes always render, even deep in a long list.
+
 ### Changed: JSON Path Finder works like a path finder
 - Click any node in the tree to get its path in the new path bar at the top, with Copy path and a preview of the selected value (Copy value). Paths come out as JSONPath (`$.store.book[0].title`) or as a JavaScript accessor (`x.store.book[0].title`); keys that need quoting use brackets (`$["next page"]`).
 - The tree shows one node per row with item counts on arrays and objects, indent guides, Expand all and Collapse all, and full keyboard control (arrows, Home, End, Enter). Large documents open two levels deep and render deeper levels on demand.
