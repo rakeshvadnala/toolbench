@@ -19,6 +19,7 @@ A modern, offline-first developer utility toolkit that runs entirely in the brow
 - **JSON Beautifier**: input and output side by side; beautify or minify with 2/3/4-space or tab indent, sort keys, code or tree output, exact line and column for errors, and Repair for near-JSON (comments, single quotes, unquoted keys, trailing commas)
 - **XML Path Finder**: click any element, attribute or text node to get its XPath (indexed or generic, namespace-aware); type an XPath to highlight matches; beautify/minify and live validation
 - **XML Beautifier**: input and output side by side; beautify or minify with 2/3/4-space or tab indent, self-closing empty elements, keep or drop comments, code or tree output (click a node for its XPath), exact line and column for errors. Escaping, comments, CDATA, processing instructions, DOCTYPE and the XML declaration are preserved; mixed content and xml:space="preserve" are left exactly as written
+- **YAML Beautifier**: input and output side by side; beautify or compact, output as YAML or JSON, indent, quote style, sort keys and line wrapping; multi-document files; exact line and column for errors. Dates stay as written and merge keys (`<<`) are resolved. Comments are not kept (the output is rebuilt from the data), and the tool says so when the input has any
 - **SQL Formatter**: input and output side by side, live; tokenizer-based formatting that keeps strings and comments intact; dialect, indent and keyword-case options; minify
 - **Text / JSON Diff** — line-level diff, JSON-aware comparison (key sorting), ignore-whitespace mode
 - **Data Converter** — JSON ⇄ YAML ⇄ CSV ⇄ XML
@@ -54,7 +55,7 @@ A modern, offline-first developer utility toolkit that runs entirely in the brow
 - Markdown Table Generator (visual spreadsheet-style grid with per-column alignment)
 - **X.509 Certificate Decoder** — subject/issuer/validity/serial/signature algorithm/SAN/fingerprints, hand-written DER parser (no ASN.1 library), verified against real openssl-generated certificates including an expired cert and a leaf+root chain
 - **QR Code Generator & Reader** — text/URL/email/Wi-Fi/vCard generation, decode from an uploaded image or a live webcam scan, download as PNG
-- **JS / CSS Beautifier & Minifier** — beautify via `js-beautify`, minify JS via `Terser` (a real minifier, not regex stripping) and CSS via a lightweight safe regex pass
+- **JS / CSS / HTML Beautifier**: input and output side by side, live; beautify with `js-beautify`, minify JavaScript with `Terser` (a real minifier) and CSS/HTML with small tokenizers that leave strings, `<pre>`, `<textarea>`, `<script>` and `<style>` alone; JavaScript syntax errors and unbalanced CSS braces are reported with line and column
 - **Image Editor** — resize (aspect-locked), crop, rotate, flip, JPEG compression with live size estimate, all on `<canvas>`, nothing uploaded anywhere
 
 Everything runs client-side. Nothing you paste into Toolbench leaves your browser.

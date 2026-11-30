@@ -5392,125 +5392,379 @@ registerTool({
 });
 
 /* =========================================================================
-   TOOL: JavaScript / CSS Beautifier & Minifier
-   Lazy-loads js-beautify (beautify, real parser-based, not regex) and
-   Terser (minify, a real minifier: not a naive regex strip, which would
-   risk silently corrupting code around strings/regex literals/ASI).
+   Shared two-pane formatter shell (Input | Output, live, with options).
+   Used by the YAML and JS / CSS / HTML beautifiers so they behave the same:
+   cfg.process() returns {text, stat?, warning?, error?} or throws
+   {line, col, message} (1-based) for errors that leave no output.
+   ========================================================================= */
+function mountFormatter(container, api, cfg){
+  const views = cfg.views || null;
+  container.innerHTML = `
+    <div class="tool-shell">
+      <div class="tool-toolbar">
+        ${cfg.actions.map((a,i)=>`<button class="btn${i===0 ? ' primary' : ''}" data-act="${a.id}"${a.title ? ` title="${escapeHtml(a.title)}"` : ''}>${a.label}</button>`).join('')}
+        ${cfg.optionsHtml}
+        <label class="toggle-row" title="Update the output as you type"><input type="checkbox" data-live checked> Live</label>
+        <span class="grow"></span>
+        <button class="btn ghost" data-a="sample">Load sample</button>
+        <button class="btn ghost" data-a="clear">Clear</button>
+      </div>
+      <div class="err-banner" data-err role="status"></div>
+      <div class="tool-body">
+        <div class="split" style="flex:1">
+          <div class="split-header"><span>Input</span><span class="grow"></span><span class="sql-meta" data-in-meta></span></div>
+          <div class="cm-wrap" data-in></div>
+        </div>
+        <div class="split" style="flex:1">
+          <div class="split-header"><span>Output</span>
+            ${views ? `<div class="segmented" role="radiogroup" aria-label="Output format">${views.map((v,i)=>`<button type="button" role="radio" aria-checked="${i===0}" data-view="${v.id}">${v.label}</button>`).join('')}</div>` : ''}
+            <span class="grow"></span>
+            <span class="pill" data-pill hidden></span>
+            <button class="btn ghost jp-hbtn" data-a="copy">Copy</button>
+            <button class="btn ghost jp-hbtn" data-a="download">Download</button>
+          </div>
+          <div class="cm-wrap" data-out></div>
+        </div>
+      </div>
+    </div>`;
+  const $c = sel=>container.querySelector(sel);
+  const optEls = ()=>Array.from(container.querySelectorAll('[data-opt]'));
+  const readOpts = ()=>Object.fromEntries(optEls().map(e=>[e.dataset.opt, e.type==='checkbox' ? e.checked : e.value]));
+  const opts0 = readOpts();
+  const cmIn = CodeMirror($c('[data-in]'), {mode: cfg.inputMode(opts0), lineNumbers:true, theme: cmTheme(), value: cfg.sample(opts0),
+    indentUnit: STATE.indent, tabSize: STATE.indent, viewportMargin:60});
+  const cmOut = CodeMirror($c('[data-out]'), {mode: cfg.outputMode(opts0, views ? views[0].id : null), lineNumbers:true, theme: cmTheme(), readOnly:true, value:'', viewportMargin:60});
+  cmOut.getWrapperElement().setAttribute('aria-label', cfg.name+' output');
+  const liveCb = $c('[data-live]');
+  let action = cfg.actions[0].id, view = views ? views[0].id : null, errLine = null, seq = 0;
+  const fmtBytes = n=>n<1024 ? n+' B' : n<1048576 ? (n/1024).toFixed(1)+' KB' : (n/1048576).toFixed(2)+' MB';
+  function markError(line){
+    if (errLine!==null){ cmIn.removeLineClass(errLine, 'background', 'jb2-errline'); errLine = null; }
+    if (line!==null && line>=0 && line<cmIn.lineCount()){ errLine = line; cmIn.addLineClass(line, 'background', 'jb2-errline'); }
+  }
+  function showBanner(err, kind){
+    const banner = $c('[data-err]');
+    banner.innerHTML = '';
+    banner.classList.toggle('is-warning', kind==='warning');
+    banner.append(document.createTextNode((err.line ? 'Line '+err.line+(err.col ? ', column '+err.col : '')+': ' : '')+err.message+' '));
+    if (err.line){
+      const go = el('button',{type:'button', class:'btn ghost jp-hbtn'}, 'Go to error');
+      go.addEventListener('click', ()=>{ cmIn.focus(); cmIn.setCursor({line:err.line-1, ch:Math.max(0,(err.col||1)-1)}); cmIn.scrollIntoView(null, 80); });
+      banner.append(go);
+      if (kind!=='warning' || err.highlight) markError(err.line-1);
+    }
+    banner.classList.add('show');
+  }
+  async function run(act){
+    if (act) action = act;
+    const src = cmIn.getValue(), my = ++seq;
+    const pill = $c('[data-pill]'), banner = $c('[data-err]'), outWrap = $c('[data-out]');
+    $c('[data-in-meta]').textContent = src ? fmtBytes(new Blob([src]).size) : '';
+    markError(null);
+    if (!src.trim()){
+      cmOut.setValue(''); pill.hidden = true; banner.classList.remove('show'); outWrap.classList.remove('is-stale');
+      api.setStatus('Ready'); return;
+    }
+    let res;
+    try{ res = await cfg.process({src, action, view, opts: readOpts()}); }
+    catch(e){ res = {error: e && e.message!==undefined ? e : {message:String(e)}}; }
+    if (my!==seq) return;    // a newer run started while this one waited on a library
+    if (res.error && res.text===undefined){
+      showBanner(res.error, 'error');
+      pill.hidden = false; pill.className = 'pill err'; pill.textContent = 'Invalid '+cfg.langName(readOpts());
+      outWrap.classList.toggle('is-stale', !!cmOut.getValue());
+      api.setStatus(cfg.langName(readOpts())+' error', false); return;
+    }
+    outWrap.classList.remove('is-stale');
+    const scroll = cmOut.getScrollInfo();
+    cmOut.setValue(res.text); cmOut.scrollTo(scroll.left, scroll.top);
+    if (res.error) showBanner(res.error, 'error');
+    else if (res.warning) showBanner({message: res.warning}, 'warning');
+    else banner.classList.remove('show');
+    pill.hidden = false;
+    pill.className = 'pill ' + (res.error ? 'err' : 'ok');
+    pill.textContent = (res.error ? 'Check input' : (res.stat || 'Done')) + ', ' + fmtBytes(new Blob([res.text]).size);
+    api.setStatus(res.error ? cfg.langName(readOpts())+' has errors' : (cfg.actions.find(a=>a.id===action)||{}).done || 'Formatted', !res.error);
+  }
+  function setView(v){
+    view = v;
+    container.querySelectorAll('.segmented [data-view]').forEach(b=>b.setAttribute('aria-checked', String(b.dataset.view===v)));
+    cmOut.setOption('mode', cfg.outputMode(readOpts(), v));
+    run();
+  }
+  if (views){
+    container.querySelectorAll('.segmented [data-view]').forEach(b=>b.addEventListener('click', ()=>setView(b.dataset.view)));
+    $c('.segmented').addEventListener('keydown', e=>{
+      if (e.key!=='ArrowLeft' && e.key!=='ArrowRight') return;
+      e.preventDefault();
+      const ids = views.map(v=>v.id), i = ids.indexOf(view);
+      setView(ids[(i + (e.key==='ArrowRight' ? 1 : ids.length-1)) % ids.length]);
+      $c('.segmented [aria-checked="true"]').focus();
+    });
+  }
+  cmIn.on('change', debounce(()=>{ if (liveCb.checked) run(); }, 300));
+  optEls().forEach(e=>e.addEventListener('change', ()=>{
+    if (cfg.onOptionChange) cfg.onOptionChange(e.dataset.opt, readOpts(), {cmIn, cmOut, view});
+    run();
+  }));
+  liveCb.addEventListener('change', ()=>{ if (liveCb.checked) run(); });
+  container.querySelectorAll('[data-act]').forEach(b=>b.addEventListener('click', ()=>run(b.dataset.act)));
+  $c('[data-a="sample"]').addEventListener('click', ()=>{ cmIn.setValue(cfg.sample(readOpts())); run(cfg.actions[0].id); });
+  $c('[data-a="clear"]').addEventListener('click', ()=>{ cmIn.setValue(''); run(); cmIn.focus(); });
+  $c('[data-a="copy"]').addEventListener('click', ()=>{ if (cmOut.getValue()) copyText(cmOut.getValue(), 'Output copied'); else toast('Nothing to copy yet'); });
+  $c('[data-a="download"]').addEventListener('click', ()=>{
+    if (!cmOut.getValue()){ toast('Nothing to download yet'); return; }
+    const f = cfg.file(readOpts(), view); download(f.name, cmOut.getValue(), f.mime);
+  });
+  run();
+  setTimeout(()=>{ cmIn.refresh(); cmOut.refresh(); }, 30);
+  return {
+    cmIn, cmOut, run,
+    setInput(text){ cmIn.setValue(text); run(cfg.actions[0].id); },
+    setOption(name, value){ const e = container.querySelector('[data-opt="'+name+'"]'); if (!e) return; if (e.type==='checkbox') e.checked = !!value; else e.value = value; if (cfg.onOptionChange) cfg.onOptionChange(name, readOpts(), {cmIn, cmOut, view}); },
+    getState: ()=>({value: cmIn.getValue(), opts: readOpts(), live: liveCb.checked, action, view}),
+    setState(s){
+      cmIn.setValue(s.value||'');
+      if (s.opts) for (const [k,v] of Object.entries(s.opts)) this.setOption(k, v);
+      if (s.live!==undefined) liveCb.checked = !!s.live;
+      if (s.view && views && views.some(v=>v.id===s.view)){ view = s.view; container.querySelectorAll('.segmented [data-view]').forEach(b=>b.setAttribute('aria-checked', String(b.dataset.view===view))); cmOut.setOption('mode', cfg.outputMode(readOpts(), view)); }
+      run(s.action || cfg.actions[0].id);
+    }
+  };
+}
+const INDENT_OPTIONS = '<option value="2">2 spaces</option><option value="4">4 spaces</option><option value="tab">Tab</option>';
+const indentFromOpt = v=>v==='tab' ? '\t' : ' '.repeat(+v||2);
+
+/* =========================================================================
+   TOOL: YAML Beautifier
+   js-yaml (already loaded for the Data Converter) parses and re-writes.
+   Output as YAML or JSON. Multi-document files (---) are supported.
+   ========================================================================= */
+/* Core schema plus merge keys (<<): dates stay as the text that was written instead of turning into
+   timestamps, while docker-compose and CI files that rely on merges still load. */
+let _yamlSchema = null;
+function yamlSchema(){
+  if (_yamlSchema) return _yamlSchema;
+  try{ _yamlSchema = jsyaml.CORE_SCHEMA.extend({implicit:[jsyaml.types.merge]}); }
+  catch(e){ _yamlSchema = jsyaml.CORE_SCHEMA || jsyaml.DEFAULT_SCHEMA; }
+  return _yamlSchema;
+}
+function yamlStats(docs){
+  let keys = 0, depth = 0;
+  (function walk(x, d){ if (d>depth) depth = d; if (x && typeof x==='object'){ if (!Array.isArray(x)) keys += Object.keys(x).length; for (const k in x) walk(x[k], d+1); } })(docs.length===1 ? docs[0] : docs, 0);
+  return {keys, depth};
+}
+function yamlHasComments(src){
+  // A # that starts a line or follows whitespace, outside quotes. Good enough to warn, not to parse.
+  return src.split('\n').some(line=>{
+    let q = null;
+    for (let i=0;i<line.length;i++){
+      const c = line[i];
+      if (q){ if (c===q) q = null; continue; }
+      if (c==='"' || c==="'") q = c;
+      else if (c==='#' && (i===0 || /\s/.test(line[i-1]))) return true;
+    }
+    return false;
+  });
+}
+registerTool({
+  id:'yaml-beautifier', name:'YAML Beautifier', category:'Core Tools', icon:'Y',
+  mount(container, api){
+    const SAMPLE = "# Deployment settings\nservice: checkout-api\nreplicas: 3\nimage: {name: registry.example.com/checkout, tag: \"2.4.1\"}\nenv:\n- {name: LOG_LEVEL, value: info}\n- name: DB_URL\n  value: postgres://db:5432/shop\nports: [8080, 9090]\nhealthcheck:\n    path: /healthz\n    interval: 10s\nfeatures: {canary: false, metrics: true}\n";
+    const f = mountFormatter(container, api, {
+      name: 'YAML',
+      langName: ()=>'YAML',
+      actions: [{id:'format', label:'Beautify', done:'YAML formatted'}, {id:'compact', label:'Compact', title:'One line per document, flow style', done:'YAML compacted'}],
+      views: [{id:'yaml', label:'YAML'}, {id:'json', label:'JSON'}],
+      optionsHtml: `
+        <label class="toggle-row sql-opt">Indent <select class="mini" data-opt="indent"><option value="2">2 spaces</option><option value="4">4 spaces</option></select></label>
+        <label class="toggle-row sql-opt">Quotes <select class="mini" data-opt="quotes"><option value="auto">Only when needed</option><option value="single">Single</option><option value="double">Double</option></select></label>
+        <label class="toggle-row"><input type="checkbox" data-opt="sort"> Sort keys</label>
+        <label class="toggle-row" title="Fold long strings at 80 characters"><input type="checkbox" data-opt="wrap"> Wrap long lines</label>`,
+      inputMode: ()=>'yaml',
+      outputMode: (o, v)=>v==='json' ? 'application/json' : 'yaml',
+      sample: ()=>SAMPLE,
+      file: (o, v)=>v==='json' ? {name:'data.json', mime:'application/json'} : {name:'data.yaml', mime:'application/yaml'},
+      process({src, action, view, opts}){
+        if (!window.jsyaml) return {error:{message:'The YAML library did not load. Check your connection and reload the page.'}};
+        let docs;
+        try{ docs = []; jsyaml.loadAll(src, d=>docs.push(d), {schema: yamlSchema()}); }
+        catch(e){
+          const m = e.mark || {};
+          throw {line: m.line!==undefined ? m.line+1 : null, col: m.column!==undefined ? m.column+1 : null, message: (e.reason || e.message || 'Invalid YAML').replace(/^./, c=>c.toUpperCase())+'.'};
+        }
+        if (opts.sort) docs = docs.map(sortJsonKeys);
+        const ind = +opts.indent || 2;
+        let text;
+        if (view==='json'){
+          const v = docs.length===1 ? docs[0] : docs;
+          text = action==='compact' ? JSON.stringify(v) : JSON.stringify(v, null, ind);
+        } else {
+          const dumpOpts = {schema: yamlSchema(), indent: ind, noRefs:true, lineWidth: opts.wrap ? 80 : -1,
+            quotingType: opts.quotes==='single' ? "'" : '"', forceQuotes: opts.quotes!=='auto'};
+          if (action==='compact') dumpOpts.flowLevel = 0;
+          text = docs.map(d=>jsyaml.dump(d, dumpOpts).replace(/\n$/,'')).join('\n---\n');
+        }
+        const st = yamlStats(docs);
+        return {text, stat: (docs.length>1 ? docs.length+' documents, ' : 'Valid, ')+st.keys+(st.keys===1 ? ' key' : ' keys')+', depth '+st.depth,
+          warning: view!=='json' && yamlHasComments(src) ? 'Comments are not kept: YAML formatting rebuilds the document from its data. Keep a copy of the original if you need them.' : null};
+      }
+    });
+    container._importText = (text, name)=>{ f.setInput(text); api.setTitle(name); };
+    return {getState: ()=>f.getState(), setState: s=>f.setState(s)};
+  }
+});
+
+/* =========================================================================
+   TOOL: JS / CSS / HTML Beautifier
+   js-beautify formats all three. Terser minifies JavaScript (a real
+   minifier: regex stripping would corrupt strings, regex literals and ASI)
+   and reports syntax errors with line and column. CSS and HTML minify use
+   small tokenizers that leave strings, comments-to-keep and <pre> alone.
    ========================================================================= */
 async function loadBeautifyDeps(){
   await Promise.all([
     loadScript('https://cdnjs.cloudflare.com/ajax/libs/js-beautify/1.15.4/beautify.min.js'),
     loadScript('https://cdnjs.cloudflare.com/ajax/libs/js-beautify/1.15.4/beautify-css.min.js'),
+    loadScript('https://cdnjs.cloudflare.com/ajax/libs/js-beautify/1.15.4/beautify-html.min.js'),
     loadScript('https://cdn.jsdelivr.net/npm/terser/dist/bundle.min.js'),
   ]);
 }
+/* CSS minify: strings and url() are copied untouched; comments dropped unless keep is set
+   (/*! comments are always kept); whitespace collapsed and removed around punctuation. */
+function minifyCss(src, keep){
+  let out = '', i = 0, depth = 0;
+  const n = src.length;
+  const space = ()=>{ if (out && !/[\s{};:,>+~(]$/.test(out)) out += ' '; };
+  while (i<n){
+    const c = src[i];
+    if (c==='/' && src[i+1]==='*'){
+      let j = src.indexOf('*/', i+2); j = j<0 ? n : j+2;
+      const com = src.slice(i,j);
+      if (keep || com.startsWith('/*!')) out += com;
+      i = j; continue;
+    }
+    if (c==='"' || c==="'"){
+      let j = i+1; while (j<n && src[j]!==c){ if (src[j]==='\\') j++; j++; }
+      out += src.slice(i, j+1); i = j+1; continue;
+    }
+    if (/\s/.test(c)){ while (i<n && /\s/.test(src[i])) i++; space(); continue; }
+    if ('{};,>+~'.includes(c) || (c===':' && depth>0)){
+      out = out.replace(/ $/,'');
+      if (c==='}' ){ out = out.replace(/;$/,''); depth = Math.max(0, depth-1); }
+      if (c==='{') depth++;
+      out += c; i++;
+      while (i<n && /\s/.test(src[i])) i++;
+      continue;
+    }
+    out += c; i++;
+  }
+  return out.trim();
+}
+/* HTML minify: comments removed (conditional comments kept), whitespace runs collapsed to one space,
+   whitespace dropped next to block-level tags. <pre>, <textarea>, <script> and <style> are copied as-is. */
+function minifyHtml(src, keepComments){
+  const BLOCK = 'html|head|body|title|meta|link|script|style|div|p|ul|ol|li|table|thead|tbody|tfoot|tr|td|th|section|article|header|footer|nav|main|aside|h[1-6]|form|fieldset|legend|br|hr|dl|dt|dd|figure|figcaption|blockquote|option|select|!doctype';
+  const parts = src.split(/(<(pre|textarea|script|style)\b[\s\S]*?<\/\2\s*>)/i);
+  let out = '';
+  for (let k=0;k<parts.length;k++){
+    const part = parts[k];
+    if (part===undefined) continue;
+    if (/^(pre|textarea|script|style)$/i.test(part)) continue;     // capture-group echo from split
+    if (/^<(pre|textarea|script|style)\b/i.test(part)){ out += part; continue; }
+    let s = keepComments ? part : part.replace(/<!--(?!\[if)[\s\S]*?-->/g, '');
+    s = s.replace(/\s+/g, ' ');
+    s = s.replace(new RegExp('\\s*(</?(?:'+BLOCK+')\\b[^>]*>)\\s*', 'gi'), '$1');
+    out += s;
+  }
+  return out.trim();
+}
+/* Brace balance for CSS, skipping strings and comments, with the position of the first problem. */
+function cssBraceProblem(src){
+  const stack = [];
+  let line = 1, col = 0;
+  for (let i=0;i<src.length;i++){
+    const c = src[i];
+    col++;
+    if (c==='\n'){ line++; col = 0; continue; }
+    if (c==='/' && src[i+1]==='*'){ const j = src.indexOf('*/', i+2); const end = j<0 ? src.length : j+2; for (let k=i;k<end;k++){ if (src[k]==='\n'){ line++; col = 0; } else col++; } i = end-1; col--; continue; }
+    if (c==='"' || c==="'"){ let j = i+1; while (j<src.length && src[j]!==c && src[j]!=='\n'){ if (src[j]==='\\') j++; j++; } col += j-i; i = j; continue; }
+    if (c==='{') stack.push({line, col});
+    else if (c==='}'){ if (!stack.length) return {line, col, message:'This "}" has no matching "{".'}; stack.pop(); }
+  }
+  if (stack.length){ const o = stack[stack.length-1]; return {line:o.line, col:o.col, message:'This "{" is never closed.'}; }
+  return null;
+}
 registerTool({
-  id:'jsbeautify-tool', name:'JS / CSS Beautifier & Minifier', category:'Developer Utilities', icon:'{;}',
+  id:'jsbeautify-tool', name:'JS / CSS / HTML Beautifier', category:'Core Tools', icon:'{;}',
   mount(container, api){
-    container.innerHTML = `
-      <div class="tool-shell">
-        <div class="tool-toolbar">
-          <select class="mini" id="jb-lang"><option value="js">JavaScript</option><option value="css">CSS</option></select>
-          <button class="btn primary" data-a="beautify">Beautify</button>
-          <button class="btn" data-a="minify">Minify</button>
-          <label class="toggle-row"><input type="checkbox" id="jb-comments" checked> preserve comments</label>
-          <span class="grow"></span>
-          <button class="btn" data-a="copy">Copy output</button>
-        </div>
-        <div class="err-banner" id="jb-err"></div>
-        <div class="tool-body">
-          <div class="split"><div class="split-header">Input</div><div class="cm-wrap" id="jb-in-cm"></div></div>
-          <div class="split"><div class="split-header">Output <span class="grow"></span><span class="pill" id="jb-stats"></span></div><div class="cm-wrap" id="jb-out-cm"></div></div>
-        </div>
-      </div>`;
-    const cmIn = CodeMirror(container.querySelector('#jb-in-cm'), {
-      mode:'javascript', lineNumbers:true, theme: cmTheme(),
-      value:'function greet(name){\nif(!name){name="world"}\nconsole.log("Hello, "+name+"!")\n}\ngreet();',
-      indentUnit: STATE.indent, tabSize: STATE.indent, viewportMargin:60
-    });
-    const cmOut = CodeMirror(container.querySelector('#jb-out-cm'), {
-      mode:'javascript', lineNumbers:true, theme: cmTheme(),
-      readOnly:true, viewportMargin:60
-    });
-    function checkJsSyntax(code){
-      try{ new Function(code); return {ok:true}; }
-      catch(e){ return {ok:false, error: e.message}; }
-    }
-    function checkCssBraces(code){
-      let depth = 0;
-      for (const ch of code){ if (ch==='{') depth++; else if (ch==='}') depth--; if (depth<0) return {ok:false, error:'Unmatched "}": a closing brace appears with no matching "{"'}; }
-      if (depth>0) return {ok:false, error:`${depth} unclosed "{": missing ${depth} closing brace${depth===1?'':'s'}`};
-      return {ok:true};
-    }
-    let depsLoaded = false;
-    async function ensureDeps(){
-      if (depsLoaded) return true;
-      try{ await loadBeautifyDeps(); depsLoaded = true; return true; }
-      catch(e){
-        const bnr = container.querySelector('#jb-err');
-        bnr.textContent = 'Could not load the formatting library from the CDN: check your internet connection and reload. ('+e.message+')';
-        bnr.classList.add('show');
-        api.setStatus('Failed to load library', false);
-        return false;
-      }
-    }
-    function setLangMode(){
-      const lang = container.querySelector('#jb-lang').value;
-      const mode = lang==='css' ? 'css' : 'javascript';
-      cmIn.setOption('mode', mode); cmOut.setOption('mode', mode);
-    }
-    container.querySelector('#jb-lang').addEventListener('change', setLangMode);
-    async function beautify(){
-      if (!await ensureDeps()) return;
-      const lang = container.querySelector('#jb-lang').value;
-      const bnr = container.querySelector('#jb-err');
-      try{
-        const code = cmIn.getValue();
-        if (!code.trim()){ bnr.textContent='Nothing to beautify: paste some code first.'; bnr.classList.add('show'); return; }
-        const check = lang==='css' ? checkCssBraces(code) : checkJsSyntax(code);
-        if (!check.ok){ bnr.textContent = `Invalid ${lang.toUpperCase()}: ${check.error}`; bnr.classList.add('show'); api.setStatus('Invalid input', false); return; }
-        const out = lang==='css' ? css_beautify(code, {indent_size: STATE.indent}) : js_beautify(code, {indent_size: STATE.indent, preserve_newlines:true});
-        cmOut.setValue(out);
-        container.querySelector('#jb-stats').textContent = `${out.length} chars`; container.querySelector('#jb-stats').className='pill ok';
-        bnr.classList.remove('show'); api.setStatus('Beautified', true);
-      }catch(e){ bnr.textContent = 'Beautify error: '+e.message; bnr.classList.add('show'); api.setStatus('Beautify error', false); }
-    }
-    async function minify(){
-      const lang = container.querySelector('#jb-lang').value;
-      const bnr = container.querySelector('#jb-err');
-      const code = cmIn.getValue();
-      if (!code.trim()){ bnr.textContent='Nothing to minify: paste some code first.'; bnr.classList.add('show'); return; }
-      if (lang==='css'){
-        // CSS is much safer to regex-minify than JS (no ASI / regex-literal ambiguity): needs no external library
-        const check = checkCssBraces(code);
-        if (!check.ok){ bnr.textContent = 'Invalid CSS: '+check.error; bnr.classList.add('show'); api.setStatus('Invalid input', false); return; }
-        try{
-          let out = code.replace(/\/\*[\s\S]*?\*\//g, container.querySelector('#jb-comments').checked ? m=>m : '')
-                         .replace(/\s*([{}:;,])\s*/g,'$1').replace(/;}/g,'}').replace(/\s+/g,' ').trim();
-          cmOut.setValue(out);
-          container.querySelector('#jb-stats').textContent = `${out.length} chars (was ${code.length})`; container.querySelector('#jb-stats').className='pill ok';
-          bnr.classList.remove('show'); api.setStatus('Minified', true);
-        }catch(e){ bnr.textContent='Minify error: '+e.message; bnr.classList.add('show'); api.setStatus('Minify error', false); }
-        return;
-      }
-      if (!await ensureDeps()) return;
-      try{
-        const result = await Terser.minify(code, {compress:true, mangle:true, format:{comments: container.querySelector('#jb-comments').checked}});
-        if (result.error) throw result.error;
-        cmOut.setValue(result.code||'');
-        container.querySelector('#jb-stats').textContent = `${(result.code||'').length} chars (was ${code.length})`; container.querySelector('#jb-stats').className='pill ok';
-        bnr.classList.remove('show'); api.setStatus('Minified', true);
-      }catch(e){ bnr.textContent = 'Minify error: '+(e.message||String(e)); bnr.classList.add('show'); api.setStatus('Syntax error: cannot minify', false); }
-    }
-    container.querySelector('[data-a="beautify"]').addEventListener('click', beautify);
-    container.querySelector('[data-a="minify"]').addEventListener('click', minify);
-    container.querySelector('[data-a="copy"]').addEventListener('click', ()=>copyText(cmOut.getValue()));
-    container._importText = (text,name)=>{ cmIn.setValue(text); if (name && name.endsWith('.css')) { container.querySelector('#jb-lang').value='css'; setLangMode(); } };
-    setTimeout(()=>{ cmIn.refresh(); cmOut.refresh(); }, 30);
-    return {
-      getState: ()=>({input: cmIn.getValue(), lang: container.querySelector('#jb-lang').value}),
-      setState: (s)=>{ cmIn.setValue(s.input||''); if (s.lang){ container.querySelector('#jb-lang').value = s.lang; setLangMode(); } }
+    const SAMPLES = {
+      js: "// Greets someone, or the world\nfunction greet(name){if(!name){name=\"world\"}\nconst msg=`Hello, ${name}!`;console.log(msg);return msg}\nconst people=['Ada','Grace'];people.forEach(p=>greet(p));",
+      css: "/* Card */\n.card{display:flex;gap:12px;padding:16px;border:1px solid #d8dce2;border-radius:8px}\n.card:hover{border-color:#1a66d9}\n.card h2{margin:0;font:600 16px/1.3 system-ui}\n@media (max-width:600px){.card{flex-direction:column}}\n.quote::before{content:\"\\201C  ; \"}",
+      html: "<!doctype html><html><head><title>Order 1042</title><style>body{font-family:system-ui}</style></head><body><!-- summary --><main><h1>Order <b>1042</b></h1><p>Shipped to <a href=\"/c/ada\">Ada Lovelace</a> on 14 May.</p><ul><li>Keyboard <span>x1</span></li><li>Mouse <span>x2</span></li></ul><pre>  keep   this\n  spacing</pre></main></body></html>"
     };
+    const MODES = {js:'javascript', css:'css', html:'htmlmixed'};
+    const NAMES = {js:'JavaScript', css:'CSS', html:'HTML'};
+    let depsLoaded = null;
+    const ensureDeps = ()=>depsLoaded || (depsLoaded = loadBeautifyDeps().catch(e=>{ depsLoaded = null; throw e; }));
+    const f = mountFormatter(container, api, {
+      name: 'Code',
+      langName: o=>NAMES[o.lang],
+      actions: [{id:'format', label:'Beautify', done:'Code formatted'}, {id:'minify', label:'Minify', done:'Code minified'}],
+      optionsHtml: `
+        <label class="toggle-row sql-opt">Language <select class="mini" data-opt="lang"><option value="js">JavaScript</option><option value="css">CSS</option><option value="html">HTML</option></select></label>
+        <label class="toggle-row sql-opt">Indent <select class="mini" data-opt="indent">${INDENT_OPTIONS}</select></label>
+        <label class="toggle-row" title="Keep comments when minifying"><input type="checkbox" data-opt="comments"> Keep comments</label>`,
+      inputMode: o=>MODES[o.lang],
+      outputMode: o=>MODES[o.lang],
+      sample: o=>SAMPLES[o.lang],
+      file: o=>({js:{name:'script.js', mime:'text/javascript'}, css:{name:'styles.css', mime:'text/css'}, html:{name:'page.html', mime:'text/html'}})[o.lang],
+      onOptionChange(name, o, {cmIn, cmOut}){
+        if (name!=='lang') return;
+        cmIn.setOption('mode', MODES[o.lang]); cmOut.setOption('mode', MODES[o.lang]);
+        // Swap in the sample when the editor still holds another language's sample (or nothing).
+        const cur = cmIn.getValue();
+        if (!cur.trim() || Object.values(SAMPLES).includes(cur)) cmIn.setValue(SAMPLES[o.lang]);
+      },
+      async process({src, action, opts}){
+        try{ await ensureDeps(); }
+        catch(e){ return {error:{message:'Could not load the formatting library from the CDN. Check your connection and try again.'}}; }
+        const ind = indentFromOpt(opts.indent);
+        const bOpts = {indent_size: ind==='\t' ? 1 : ind.length, indent_char: ind==='\t' ? '\t' : ' ', preserve_newlines:true, max_preserve_newlines:2, end_with_newline:false};
+        if (opts.lang==='js'){
+          // Terser parses (and, for Minify, compresses); a parse error gives an exact line and column.
+          let parsed;
+          try{ parsed = await Terser.minify(src, action==='minify'
+              ? {compress:true, mangle:true, module: /^\s*(import|export)\b/m.test(src), format:{comments: opts.comments ? 'all' : 'some'}}
+              : {compress:false, mangle:false, module: /^\s*(import|export)\b/m.test(src)}); }
+          catch(e){
+            const err = {line: e.line, col: e.col!==undefined ? e.col+1 : null, message: 'Syntax error: '+(e.message||String(e)).replace(/\s*\(line.*$/,'')+'.'};
+            if (action==='minify') throw err;
+            return {text: js_beautify(src, bOpts), error: err};
+          }
+          if (action==='minify') return {text: parsed.code || '', stat:'Minified'};
+          return {text: js_beautify(src, bOpts), stat:'Formatted'};
+        }
+        if (opts.lang==='css'){
+          const prob = cssBraceProblem(src);
+          if (action==='minify'){ if (prob) throw prob; return {text: minifyCss(src, opts.comments), stat:'Minified'}; }
+          return {text: css_beautify(src, bOpts), error: prob || undefined, stat:'Formatted'};
+        }
+        if (action==='minify') return {text: minifyHtml(src, opts.comments), stat:'Minified'};
+        return {text: html_beautify(src, Object.assign({}, bOpts, {indent_inner_html:true, wrap_line_length:0, extra_liners:[]})), stat:'Formatted'};
+      }
+    });
+    container._importText = (text, name)=>{
+      const ext = (name||'').split('.').pop().toLowerCase();
+      const lang = ext==='css' ? 'css' : /^html?$/.test(ext) ? 'html' : ext==='js' || ext==='mjs' ? 'js' : null;
+      if (lang) f.setOption('lang', lang);
+      f.setInput(text); api.setTitle(name);
+    };
+    return {getState: ()=>f.getState(), setState: s=>{
+      // Tabs saved by the older JS / CSS tool stored {input, lang}.
+      if (s && s.input!==undefined && s.value===undefined) s = {value: s.input, opts: {lang: s.lang || 'js'}};
+      f.setState(s);
+    }};
   }
 });
 

@@ -315,6 +315,8 @@ body .CodeMirror .CodeMirror-matchingbracket{color:var(--text-primary)!important
   color:var(--danger);font-size:12px;display:none;font-family:var(--mono);
 }
 .err-banner.show{display:block;}
+/* Warnings (output still produced) use the warning color, not the error red */
+.err-banner.is-warning{color:var(--warning);background:color-mix(in srgb,var(--warning) 8%,transparent);border-color:color-mix(in srgb,var(--warning) 40%,transparent);}
 .grid-2{display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:12px;}
 .card{
   background:var(--bg-panel);
