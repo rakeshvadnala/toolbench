@@ -4,6 +4,9 @@ All notable changes to this project will be documented here.
 
 ## Unreleased
 
+### Changed: lighter block highlight in JSON Path Finder
+- With the cursor inside an array or object, its lines get one light, even tint with a thin accent edge, instead of patchy gray boxes behind each word. The matching brackets get a soft accent tint instead of an outlined box. Blocks on a single line are tinted inline.
+
 ### Added: XML Beautifier
 - Input and output side by side, updating as you type. Beautify or Minify, indent 2/3/4 spaces or tab, Self-close empty elements, Keep comments. Output as code or as a collapsible tree (click a node for its XPath, Copy XPath, Copy value).
 - Errors give the exact line and column, highlight the line and offer Go to error; the last good output stays visible, dimmed.
