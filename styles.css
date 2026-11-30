@@ -291,8 +291,10 @@ body .CodeMirror .CodeMirror-line::selection,body .CodeMirror .CodeMirror-line>s
 body .CodeMirror .CodeMirror-matchingbracket{color:var(--text-primary)!important;}
 .CodeMirror{height:100%;font-family:var(--mono)!important;font-size:12.5px;background:var(--bg-input)!important;}
 [data-kind="light"] .CodeMirror{background:var(--bg-input)!important;color:var(--text-primary)!important;}
-.cm-bracket-match{outline:1px solid var(--accent);border-radius:3px;color:var(--accent)!important;font-weight:700;background:var(--accent-soft);}
-.cm-bracket-block{background:var(--hover);}
+/* Enclosing JSON block under the cursor: a light, even band across whole lines with a thin accent edge */
+.cm-block-line{background:color-mix(in srgb,var(--accent) 5%,transparent);box-shadow:inset 2px 0 0 color-mix(in srgb,var(--accent) 45%,transparent);}
+.cm-bracket-inline{background:color-mix(in srgb,var(--accent) 7%,transparent);border-radius:2px;}
+.cm-bracket-match{background:var(--accent-soft);color:var(--accent)!important;font-weight:600;border-radius:2px;}
 .CodeMirror-gutters{background:var(--bg-sidebar)!important;border-color:var(--border)!important;}
 .plain-textarea{
   flex:1;width:100%;resize:none;border:none;background:var(--bg-input);color:var(--text-primary);

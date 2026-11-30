@@ -1321,13 +1321,29 @@ registerTool({
       }
       return best;
     }
+    // The enclosing block gets a light full-width tint on each of its lines (one even band, no gaps
+    // between words); the two brackets themselves get a soft accent tint.
+    let bracketLines = [];
     function updateBracketHighlight(){
       bracketMarks.forEach(m=>m.clear()); bracketMarks = [];
+      bracketLines.forEach(h=>{ cm.removeLineClass(h, 'background', 'cm-block-line'); cm.removeLineClass(h, 'background', 'cm-block-first'); cm.removeLineClass(h, 'background', 'cm-block-last'); });
+      bracketLines = [];
       const pair = findEnclosingPair(cm.indexFromPos(cm.getCursor()));
       if (!pair) return;
       const openFrom = cm.posFromIndex(pair.open), openTo = cm.posFromIndex(pair.open+1);
       const closeFrom = cm.posFromIndex(pair.close), closeTo = cm.posFromIndex(pair.close+1);
-      bracketMarks.push(cm.markText(openFrom, closeTo, {className:'cm-bracket-block'}));
+      if (openFrom.line === closeFrom.line){
+        bracketMarks.push(cm.markText(openFrom, closeTo, {className:'cm-bracket-inline'}));
+      } else {
+        cm.operation(()=>{
+          for (let l = openFrom.line; l <= closeFrom.line; l++){
+            const h = cm.addLineClass(l, 'background', 'cm-block-line');
+            if (l===openFrom.line) cm.addLineClass(h, 'background', 'cm-block-first');
+            if (l===closeFrom.line) cm.addLineClass(h, 'background', 'cm-block-last');
+            bracketLines.push(h);
+          }
+        });
+      }
       bracketMarks.push(cm.markText(openFrom, openTo, {className:'cm-bracket-match'}));
       bracketMarks.push(cm.markText(closeFrom, closeTo, {className:'cm-bracket-match'}));
     }
