@@ -12,6 +12,7 @@ Two themes, Light and Dark, each a true-neutral gray ramp plus one blue accent. 
 - Neutral grays carry the surfaces; blue marks what is active or primary (primary buttons, active tab bar, selected tree row, focus ring). Green and red are for status only.
 - Code colors come from the `--syn-*` tokens so editors, trees and notes agree: keys/properties blue, strings green, numbers orange, booleans and keywords red, comments gray.
 - Type: IBM Plex Sans for UI, IBM Plex Mono for code. One family; hierarchy from size and weight.
+- The array or object under the cursor in the JSON editor is tinted soft amber (`--block-hl`), not blue, so structure highlighting never reads as a selection.
 - Shapes: 4 to 8px radius, hard 1px borders, no pills.
 - Motif: one 2px blue line marks "you are here" (active tab, selected tree row).
 - Dividers between side-by-side panes, and between stacked panes (`.vstack` / `.vpane`), can be dragged (or moved with arrow keys; double-click resets).
