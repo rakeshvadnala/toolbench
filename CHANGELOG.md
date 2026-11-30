@@ -4,6 +4,19 @@ All notable changes to this project will be documented here.
 
 ## Unreleased
 
+### Changed: clean neutral theme with a blue accent
+- Replaced the five warm "workshop" themes with two neutral ones, Light and Dark, sharing one blue accent. With no saved choice the app follows the system light/dark setting; earlier saved themes map to the matching new one.
+- Code colors (editors, trees, notes, diagrams) come from one set of tokens and read the same in every tool.
+- Removed the ruler strip under the top bar and the Fraunces display font; everything uses IBM Plex Sans and Mono.
+
+### Added: JSON Beautifier
+- Input and output side by side, updating as you type. Beautify or Minify, indent 2/3/4 spaces or tab, Sort keys. Output as code or as a collapsible tree (click a node for its path, Copy path, Copy value).
+- Errors give the exact line and column with what was expected, highlight the line, and offer Go to error and Repair. Repair fixes comments, single quotes, unquoted keys, trailing commas, NaN/undefined and Python True/False/None.
+- Output header shows key count, depth and size.
+
+### Fixed
+- JSON Path Finder no longer shows an empty match badge before a path is entered.
+
 ### Changed: SQL Formatter has input and output side by side
 - Input on the left, formatted output on the right with a draggable divider, so your original SQL is never overwritten. Output updates as you type (Live, on by default) and whenever an option changes.
 - Options: dialect (Standard SQL, MySQL, PostgreSQL, SQL Server, Oracle, SQLite), indent (2 spaces, 4 spaces, tab) and keyword case (UPPERCASE, lowercase, as typed). Copy and Download take the output.

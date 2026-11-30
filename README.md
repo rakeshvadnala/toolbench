@@ -9,15 +9,16 @@ A modern, offline-first developer utility toolkit that runs entirely in the brow
 - Tabbed workspace — open multiple tools at once, close/reopen freely
 - **Duplicate any tab** to work on a second, fully independent instance of the same tool (state — content, queries, selections — carries over into the clone; editing one never affects the other); double-click a tab to rename it
 - Command palette (`Ctrl/Cmd + K`) to jump to any tool or command
-- Dark / light theme
+- Light and dark themes (neutral grays, one blue accent); follows the system setting until you pick one
 - Settings panel (font size, indent size, tab restore)
 - Workspace auto-saved to `localStorage` — reload and pick up where you left off
 - Drag a file onto **Import** to route it straight into the matching tool
 
 **Core Tools**
-- **JSON Path Finder** — beautify/minify, live validation, collapsible tree view, JSONPath evaluator with match highlighting, and live bracket matching (the enclosing `{}`/`[]` pair highlights as you move the cursor, VS Code/IntelliJ-style)
-- **XML Path Finder** — beautify/minify, live validation, XPath evaluation (via the browser's native `XPathEvaluator`)
-- **SQL Formatter** — beautify/minify, keyword case conversion, dialect selector
+- **JSON Path Finder**: click any node in the tree to get its JSONPath or JavaScript path; type a JSONPath to highlight matches; beautify/minify, live validation and bracket matching
+- **JSON Beautifier**: input and output side by side; beautify or minify with 2/3/4-space or tab indent, sort keys, code or tree output, exact line and column for errors, and Repair for near-JSON (comments, single quotes, unquoted keys, trailing commas)
+- **XML Path Finder**: click any element, attribute or text node to get its XPath (indexed or generic, namespace-aware); type an XPath to highlight matches; beautify/minify and live validation
+- **SQL Formatter**: input and output side by side, live; tokenizer-based formatting that keeps strings and comments intact; dialect, indent and keyword-case options; minify
 - **Text / JSON Diff** — line-level diff, JSON-aware comparison (key sorting), ignore-whitespace mode
 - **Data Converter** — JSON ⇄ YAML ⇄ CSV ⇄ XML
 - **CSV ⇄ JSON** — a dedicated, richer converter: header detection, dot-path nesting (`address.city` ⇄ nested objects), table preview, file import/export
