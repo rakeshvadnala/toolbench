@@ -279,7 +279,7 @@ select.mini:focus,input.mini:focus{border-color:var(--accent);}
 .split{flex:1;min-width:0;display:flex;flex-direction:column;border-right:1px solid var(--border);}
 .split:last-child{border-right:none;}
 .split-header{
-  padding:7px 12px;font-size:12px;font-weight:600;
+  padding:5px 12px;min-height:38px;font-size:12px;font-weight:600;
   color:var(--text-secondary);background:var(--bg-sidebar);border-bottom:1px solid var(--border);
   display:flex;align-items:center;gap:8px;
 }
@@ -393,6 +393,11 @@ table.kv td:first-child{color:var(--text-secondary);width:150px;font-family:var(
 :is(.tree,.jp-tree) .null{color:var(--text-dim);}
 .tree .toggle{cursor:pointer;color:var(--text-dim);display:inline-block;width:12px;}
 .tree .match{background:rgba(227,165,58,.28);border-radius:3px;}
+
+/* ---------- SQL Formatter ---------- */
+.sql-opt{gap:6px;}
+.sql-meta{font-family:var(--mono);font-size:11px;font-weight:400;color:var(--text-dim);}
+#sql-out .CodeMirror{background:var(--bg-panel)!important;}
 
 /* ---------- JSON Path Finder ---------- */
 /* The path bar is the tool's focal point: it holds the answer the user came for. */

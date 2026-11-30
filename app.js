@@ -686,6 +686,238 @@ function jsonPathQueryPaths(data, path){
 }
 function jsonPathQuery(data, path){ return jsonPathQueryPaths(data, path).map(n=>n.value); }
 
+/* ---- SQL formatter: tokenizer plus a small layout engine ----
+   Strings, quoted identifiers and comments pass through untouched. Clause keywords start lines,
+   clause contents indent one level, list commas break lines, subqueries and CASE indent.
+   Parentheses that are not subqueries (function calls, IN lists, OVER windows) stay on one line. */
+const SQL_KEYWORDS = new Set(('add all alter and any as asc between by case cast check column constraint create cross current_date '+
+  'current_time current_timestamp database default delete desc distinct drop else end escape except exists fetch first for foreign '+
+  'from full group having if ilike in index inner insert intersect into is join key left like limit merge minus natural next not null '+
+  'nulls offset on only or order outer over partition primary references rename replace returning right rollback row rows select '+
+  'set table then to top truncate union unique update using values view when where window with recursive lateral interval '+
+  'begin commit transaction procedure function trigger returns declare exec execute go grant revoke temporary temp materialized '+
+  'conflict do nothing ignore auto_increment identity serial unsigned engine charset collate').split(' '));
+/* Multi-word keywords, longest first, matched on consecutive words */
+const SQL_PHRASES = ['on duplicate key update','left outer join','right outer join','full outer join','natural join','cross join','inner join','left join',
+  'right join','full join','union all','group by','order by','partition by','insert into','delete from','replace into',
+  'merge into','is not null','is null','not in','not like','not exists','not between','select distinct','on conflict',
+  'create table','alter table','drop table','create view','create index','primary key','foreign key']
+  .map(p=>p.split(' ')).sort((a,b)=>b.length-a.length);
+const SQL_CLAUSES = new Set(['select','select distinct','from','where','group by','having','order by','limit','offset','fetch',
+  'set','values','update','delete from','delete','insert into','insert','replace into','merge into','with','returning','window',
+  'on conflict','on duplicate key update','using']);
+const SQL_SETOPS = new Set(['union','union all','intersect','except','minus']);
+const SQL_JOINS = /^((left|right|full)( outer)? |inner |cross |natural )?join$/;
+
+function sqlTokenize(sql, dialect){
+  const toks = [];
+  let i = 0;
+  const n = sql.length;
+  const push = (type, text)=>toks.push({type, text});
+  while (i < n){
+    const c = sql[i], d = sql[i+1];
+    if (/\s/.test(c)){
+      let j = i; while (j<n && /\s/.test(sql[j])) j++;
+      push('ws', sql.slice(i,j)); i = j; continue;
+    }
+    if ((c==='-' && d==='-') || (c==='#' && dialect==='MySQL')){
+      let j = sql.indexOf('\n', i); if (j<0) j = n;
+      push('line-comment', sql.slice(i,j).trimEnd()); i = j; continue;
+    }
+    if (c==='/' && d==='*'){
+      let j = sql.indexOf('*/', i+2); j = j<0 ? n : j+2;
+      push('block-comment', sql.slice(i,j)); i = j; continue;
+    }
+    if (c==="'" || c==='"' || c==='`' || (c==='[' && dialect==='SQL Server')){
+      const close = c==='[' ? ']' : c;
+      let j = i+1;
+      while (j<n){
+        if (sql[j]==='\\' && c==="'" && dialect==='MySQL'){ j+=2; continue; }
+        if (sql[j]===close){ if (sql[j+1]===close && close!==']'){ j+=2; continue; } j++; break; }
+        j++;
+      }
+      push(c==="'" ? 'string' : 'ident', sql.slice(i,j)); i = j; continue;
+    }
+    if (c==='$' && dialect==='PostgreSQL'){
+      const m = /^\$([A-Za-z_]\w*)?\$/.exec(sql.slice(i));
+      if (m){ const end = sql.indexOf(m[0], i+m[0].length); const j = end<0 ? n : end+m[0].length; push('string', sql.slice(i,j)); i = j; continue; }
+    }
+    if (/[0-9]/.test(c) || (c==='.' && /[0-9]/.test(d||''))){
+      const m = /^(0x[0-9a-f]+|\d*\.?\d+(e[+-]?\d+)?)/i.exec(sql.slice(i));
+      push('number', m[0]); i += m[0].length; continue;
+    }
+    if (/[A-Za-z_À-￿]/.test(c) || ((c==='@' || c===':' || c==='$') && /[A-Za-z_0-9@]/.test(d||'') && !(c===':' && d===':'))){
+      let j = i+1; while (j<n && /[\w$@À-￿]/.test(sql[j])) j++;
+      push('word', sql.slice(i,j)); i = j; continue;
+    }
+    const op3 = sql.slice(i,i+3), op2 = sql.slice(i,i+2);
+    if (['->>','<=>','!~*'].includes(op3)){ push('op', op3); i+=3; continue; }
+    if (['<=','>=','<>','!=','||','::','->','=>','!~','~*','&&','<<','>>'].includes(op2)){ push('op', op2); i+=2; continue; }
+    if (c==='(' || c===')' || c===',' || c===';' || c==='.') { push(c, c); i++; continue; }
+    push('op', c); i++;
+  }
+  return toks;
+}
+
+function formatSql(sql, opts={}){
+  const indentUnit = opts.indent || '  ';
+  const kcase = opts.keywordCase || 'upper';
+  const toks = sqlTokenize(sql, opts.dialect);
+  // Merge multi-word keywords and mark keyword tokens.
+  const words = [];
+  let seenValues = false;
+  for (let i=0;i<toks.length;i++){
+    const t = toks[i];
+    if (t.type==='ws') continue;
+    if (t.type===';') seenValues = false;
+    if (t.type==='word'){
+      let matched = null;
+      for (const ph of SQL_PHRASES){
+        if (ph[0]!==t.text.toLowerCase()) continue;
+        let k = i, parts = [t.text], ok = true;
+        for (let p=1;p<ph.length;p++){
+          k++; while (k<toks.length && toks[k].type==='ws') k++;
+          if (!toks[k] || toks[k].type!=='word' || toks[k].text.toLowerCase()!==ph[p]){ ok = false; break; }
+          parts.push(toks[k].text);
+        }
+        if (ok){ matched = {parts, end:k}; break; }
+      }
+      if (matched){
+        words.push({type:'kw', key:matched.parts.join(' ').toLowerCase(), text:matched.parts, nl:/\n/.test((toks[i-1]||{}).text||'')});
+        i = matched.end; continue;
+      }
+      if (SQL_KEYWORDS.has(t.text.toLowerCase())){
+        // A keyword used as a function name, e.g. replace(...), left(...), stays a function.
+        let k = i+1; while (k<toks.length && toks[k].type==='ws') k++;
+        const lower = t.text.toLowerCase();
+        if (lower==='values' && toks[k] && toks[k].type==='(' && k===i+1 && seenValues){ words.push(Object.assign({}, t, {spaced:true})); continue; }
+        if (lower==='values') seenValues = true;
+        const callLike = toks[k] && toks[k].type==='(' && k===i+1 && !['in','exists','values','over','using','as','on','and','or','not','all','any','into','table','from','join','where','when','then','else','select','with'].includes(t.text.toLowerCase());
+        if (!callLike){ words.push({type:'kw', key:t.text.toLowerCase(), text:[t.text]}); continue; }
+      }
+    }
+    const prevWs = toks[i-1] && toks[i-1].type==='ws' ? toks[i-1].text : '';
+    words.push(Object.assign({}, t, {nl: /\n/.test(prevWs), spaced: prevWs!=='' }));
+  }
+  const kwText = w=>w.text.map(s=>kcase==='upper' ? s.toUpperCase() : kcase==='lower' ? s.toLowerCase() : s).join(' ');
+
+  const lines = [];
+  let line = '', lineIndent = 0;
+  const stack = [];                 // 'top' | 'paren' | 'case'
+  let inline = 0;                   // depth of parentheses kept on one line
+  const parenKinds = [];            // per open paren: 'block' or 'inline'
+  let betweenPending = false, prev = null, stmtFirst = null, createParenUsed = false;
+  const level = ()=>stack.length;
+  const newline = (lvl=level())=>{ if (line.trim()) lines.push(indentUnit.repeat(lineIndent)+line); line = ''; lineIndent = lvl; };
+  const blank = ()=>{ newline(); if (lines.length && lines[lines.length-1]!=='') lines.push(''); };
+  const popTo = kind=>{ while (stack.length){ const k = stack.pop(); if (k===kind) return; } };
+  const popTops = ()=>{ while (stack.length && stack[stack.length-1]==='top') stack.pop(); };
+  const write = (text, w)=>{
+    if (!line){ line = text; prev = w; return; }
+    const p = prev;
+    let space = true;
+    if ([',',';',')','.'].includes(w.type) || w.text==='::') space = false;
+    if (p && (p.type==='(' || p.type==='.' || p.text==='::')) space = false;
+    // Before "(" keep the author's choice (count(x) vs users (id)), but always space after a keyword.
+    if (w.type==='(' && p && p.type!=='kw' && p.type!=='op' && !w.spaced) space = false;
+    line += (space ? ' ' : '') + text; prev = w;
+  };
+
+  for (let idx=0; idx<words.length; idx++){
+    const w = words[idx];
+    const next = words[idx+1];
+    if (w.type==='line-comment'){
+      // A comment at the end of a line stays on that line, even when a comma already broke it.
+      if (!w.nl && !line.trim() && lines.length && lines[lines.length-1]){ lines[lines.length-1] += ' '+w.text; continue; }
+      if (w.nl && line.trim()) newline();
+      write(w.text, w); newline(); prev = null; continue;
+    }
+    if (w.type==='block-comment'){
+      if (w.nl && line.trim()) newline();
+      write(w.text, w);
+      if (w.text.includes('\n') || (next && next.nl)) newline();
+      continue;
+    }
+    if (w.type===';'){
+      while (inline){ inline--; parenKinds.pop(); }
+      stack.length = 0; write(';', w); blank(); prev = null; stmtFirst = null; createParenUsed = false; continue;
+    }
+    if (stmtFirst===null) stmtFirst = w.type==='kw' ? w.key : '';
+    if (w.type==='kw' && !inline){
+      const k = w.key;
+      if (SQL_CLAUSES.has(k) && !(k==='using' && !/^(delete|merge)/.test(stmtFirst||''))){
+        // USING is a clause only in DELETE ... USING and MERGE ... USING; after a join it stays inline.
+        popTops(); newline(); write(kwText(w), w); stack.push('top'); newline(); continue;
+      }
+      if (SQL_SETOPS.has(k)){ popTops(); newline(); write(kwText(w), w); newline(); continue; }
+      if (SQL_JOINS.test(k)){ newline(); write(kwText(w), w); continue; }
+      if (k==='between'){ betweenPending = true; write(kwText(w), w); continue; }
+      if ((k==='and' || k==='or') && stack[stack.length-1]!=='case'){
+        if (k==='and' && betweenPending){ betweenPending = false; write(kwText(w), w); continue; }
+        newline(); write(kwText(w), w); continue;
+      }
+      if (k==='case'){ write(kwText(w), w); stack.push('case'); continue; }
+      if ((k==='when' || k==='else') && stack.includes('case')){ newline(); write(kwText(w), w); continue; }
+      if (k==='end' && stack.includes('case')){ popTo('case'); newline(); write(kwText(w), w); continue; }
+      write(kwText(w), w); continue;
+    }
+    if (w.type==='kw'){ write(kwText(w), w); continue; }
+    if (w.type==='('){
+      const isSub = next && next.type==='kw' && (next.key.startsWith('select') || next.key==='with');
+      const isCreate = !inline && !createParenUsed && /^(create table|create view)/.test(stmtFirst||'') && level()===0;
+      if ((isSub || isCreate) && !inline){
+        if (isCreate) createParenUsed = true;
+        write('(', w); parenKinds.push('block'); stack.push('paren'); newline(); continue;
+      }
+      write('(', w); parenKinds.push('inline'); inline++; continue;
+    }
+    if (w.type===')'){
+      const kind = parenKinds.pop();
+      if (kind==='block'){ popTo('paren'); newline(); write(')', w); continue; }
+      if (kind==='inline') inline--;
+      write(')', w); continue;
+    }
+    if (w.type===','){
+      write(',', w);
+      if (!inline && stack.length && stack[stack.length-1]!=='case') newline();
+      continue;
+    }
+    write(w.text, w);
+  }
+  newline();
+  while (lines.length && lines[lines.length-1]==='') lines.pop();
+  return lines.join('\n');
+}
+
+/* Minified SQL: one line, comments kept (line comments become block comments so nothing gets swallowed). */
+function minifySql(sql, dialect){
+  let out = '', gap = false;
+  for (const t of sqlTokenize(sql, dialect)){
+    if (t.type==='ws'){ gap = true; continue; }
+    const text = t.type==='line-comment' ? '/* '+t.text.replace(/^(--|#)\s?/,'')+' */' : t.text;
+    // Keep one space wherever the input had whitespace, except where punctuation makes it pointless.
+    const last = out[out.length-1];
+    if (out && gap && !/^[,;)]/.test(text) && last!=='(') out += ' ';
+    out += text; gap = false;
+  }
+  return out;
+}
+/* Unclosed strings, comments or parentheses, reported so the output pane can warn. */
+function sqlProblems(sql, dialect){
+  const toks = sqlTokenize(sql, dialect);
+  let depth = 0;
+  const problems = [];
+  for (const t of toks){
+    if (t.type==='(') depth++;
+    else if (t.type===')'){ depth--; if (depth<0){ problems.push('A closing parenthesis has no opening one.'); depth = 0; } }
+    else if (t.type==='string' && t.text.length>1 && t.text[0]==="'" && t.text[t.text.length-1]!=="'") problems.push('A quoted string is not closed.');
+    else if (t.type==='string' && t.text.length===1) problems.push('A quoted string is not closed.');
+    else if (t.type==='block-comment' && !t.text.endsWith('*/')) problems.push('A /* comment */ is not closed.');
+  }
+  if (depth>0) problems.push(depth===1 ? 'One parenthesis is not closed.' : depth+' parentheses are not closed.');
+  return problems;
+}
+
 /* ---- Simple LCS-based line diff ---- */
 function lineDiff(a, b){
   const A = a.split('\n'), B = b.split('\n');
@@ -1568,6 +1800,8 @@ registerTool({
 
 /* =========================================================================
    TOOL: SQL Formatter
+   Input on the left, formatted output on the right (like the common online
+   SQL beautifiers). Output follows the input live; options re-run it.
    ========================================================================= */
 registerTool({
   id:'sql-tool', name:'SQL Formatter', category:'Core Tools', icon:'▤',
@@ -1575,76 +1809,112 @@ registerTool({
     container.innerHTML = `
       <div class="tool-shell">
         <div class="tool-toolbar">
-          <select class="mini" id="sql-dialect">
-            <option>MySQL</option><option>PostgreSQL</option><option>SQL Server</option><option>Oracle</option><option>SQLite</option>
-          </select>
           <button class="btn primary" data-a="format">Beautify</button>
           <button class="btn" data-a="minify">Minify</button>
-          <button class="btn ghost" data-a="upper">UPPER keywords</button>
-          <button class="btn ghost" data-a="lower">lower keywords</button>
+          <label class="toggle-row sql-opt">Dialect
+            <select class="mini" id="sql-dialect">
+              <option>Standard SQL</option><option>MySQL</option><option>PostgreSQL</option><option>SQL Server</option><option>Oracle</option><option>SQLite</option>
+            </select></label>
+          <label class="toggle-row sql-opt">Indent
+            <select class="mini" id="sql-indent"><option value="2">2 spaces</option><option value="4">4 spaces</option><option value="tab">Tab</option></select></label>
+          <label class="toggle-row sql-opt">Keywords
+            <select class="mini" id="sql-case"><option value="upper">UPPERCASE</option><option value="lower">lowercase</option><option value="preserve">As typed</option></select></label>
+          <label class="toggle-row" title="Update the output as you type"><input type="checkbox" id="sql-auto" checked> Live</label>
           <span class="grow"></span>
-          <button class="btn" data-a="copy">Copy</button>
-          <button class="btn" data-a="download">Download</button>
+          <button class="btn ghost" data-a="sample">Load sample</button>
+          <button class="btn ghost" data-a="clear">Clear</button>
         </div>
+        <div class="err-banner" id="sql-warn" role="status"></div>
         <div class="tool-body">
-          <div class="split" style="flex:1"><div class="cm-wrap" id="sql-cm"></div></div>
+          <div class="split" style="flex:1">
+            <div class="split-header"><span>Input</span><span class="grow"></span><span class="sql-meta" id="sql-in-meta"></span></div>
+            <div class="cm-wrap" id="sql-cm"></div>
+          </div>
+          <div class="split" style="flex:1">
+            <div class="split-header"><span>Output</span><span class="grow"></span>
+              <span class="pill" id="sql-out-pill" hidden></span>
+              <button class="btn ghost jp-hbtn" data-a="copy">Copy</button>
+              <button class="btn ghost jp-hbtn" data-a="download">Download</button>
+            </div>
+            <div class="cm-wrap" id="sql-out"></div>
+          </div>
         </div>
       </div>`;
-    const cm = CodeMirror(container.querySelector('#sql-cm'), {
-      mode:'text/x-sql', lineNumbers:true, theme: cmTheme(),
-      value:"select u.id, u.name, count(o.id) as orders from users u left join orders o on o.user_id = u.id where u.active = 1 group by u.id, u.name having count(o.id) > 0 order by orders desc limit 20;",
+    const $c = sel=>container.querySelector(sel);
+    const SAMPLE = "-- Top customers this year\nselect c.id, c.name, count(o.id) as orders, sum(o.total) as revenue,\ncase when sum(o.total) > 1000 then 'gold' when sum(o.total) > 100 then 'silver' else 'bronze' end as tier\nfrom customers c left join orders o on o.customer_id = c.id\nwhere o.created_at >= '2024-01-01' and c.country in ('GB', 'US') and c.id not in (select customer_id from refunds where amount > 50)\ngroup by c.id, c.name having count(o.id) > 2 order by revenue desc limit 25;";
+    const cm = CodeMirror($c('#sql-cm'), {
+      mode:'text/x-sql', lineNumbers:true, theme: cmTheme(), value: SAMPLE,
       indentUnit: STATE.indent, tabSize: STATE.indent, viewportMargin:60
     });
-    const KEYWORDS = ['select','from','where','join','left join','right join','inner join','outer join','full join',
-      'group by','order by','having','limit','offset','insert into','values','update','set','delete from','create table',
-      'alter table','drop table','and','or','not','in','is null','is not null','on','as','union','union all','distinct',
-      'case','when','then','else','end','into','with'];
-    function splitClauses(sql){
-      // normalize whitespace first
-      let s = sql.replace(/\s+/g,' ').trim();
-      const sorted = [...KEYWORDS].sort((a,b)=>b.length-a.length);
-      const re = new RegExp('\\b('+sorted.map(k=>k.replace(/ /g,'\\s+')).join('|')+')\\b','gi');
-      s = s.replace(re, m=>'\n'+m.toUpperCase());
-      return s.split('\n').map(l=>l.trim()).filter(Boolean);
-    }
-    function beautify(sql){
-      const lines = splitClauses(sql);
-      let out = [];
-      lines.forEach(line=>{
-        const isSub = /^(AND|OR)\b/i.test(line);
-        // split select-list commas onto their own indented lines for readability
-        if (/^SELECT\b/i.test(line)){
-          const rest = line.replace(/^SELECT\s*/i,'');
-          out.push('SELECT');
-          rest.split(',').map(s=>s.trim()).filter(Boolean).forEach((col,i,arr)=>{
-            out.push('  ' + col + (i<arr.length-1?',':''));
-          });
-        } else {
-          out.push((isSub?'  ':'') + line);
-        }
-      });
-      return out.join('\n');
-    }
-    container.querySelector('[data-a="format"]').addEventListener('click', ()=>{ cm.setValue(beautify(cm.getValue())); toast('Formatted','ok'); });
-    container.querySelector('[data-a="minify"]').addEventListener('click', ()=>{ cm.setValue(cm.getValue().replace(/\s+/g,' ').trim()); });
-    container.querySelector('[data-a="upper"]').addEventListener('click', ()=>{
-      const sorted=[...KEYWORDS].sort((a,b)=>b.length-a.length);
-      const re = new RegExp('\\b('+sorted.map(k=>k.replace(/ /g,'\\s+')).join('|')+')\\b','gi');
-      cm.setValue(cm.getValue().replace(re, m=>m.toUpperCase()));
+    const out = CodeMirror($c('#sql-out'), {
+      mode:'text/x-sql', lineNumbers:true, theme: cmTheme(), readOnly:true, value:'',
+      indentUnit: STATE.indent, tabSize: STATE.indent, viewportMargin:60
     });
-    container.querySelector('[data-a="lower"]').addEventListener('click', ()=>{
-      const sorted=[...KEYWORDS].sort((a,b)=>b.length-a.length);
-      const re = new RegExp('\\b('+sorted.map(k=>k.replace(/ /g,'\\s+')).join('|')+')\\b','gi');
-      cm.setValue(cm.getValue().replace(re, m=>m.toLowerCase()));
+    out.getWrapperElement().setAttribute('aria-label','Formatted SQL');
+    let mode = 'format';            // last action, re-run by Live and by option changes
+    const dialectSel = $c('#sql-dialect'), indentSel = $c('#sql-indent'), caseSel = $c('#sql-case'), autoCb = $c('#sql-auto');
+    indentSel.value = String(STATE.indent)==='4' ? '4' : '2';
+
+    function options(){
+      const v = indentSel.value;
+      return {dialect: dialectSel.value, keywordCase: caseSel.value, indent: v==='tab' ? '\t' : ' '.repeat(+v)};
+    }
+    function run(action){
+      if (action) mode = action;
+      const src = cm.getValue();
+      const pill = $c('#sql-out-pill'), warn = $c('#sql-warn');
+      if (!src.trim()){
+        out.setValue(''); pill.hidden = true; warn.classList.remove('show');
+        $c('#sql-in-meta').textContent = '';
+        api.setStatus('Ready'); return;
+      }
+      const opts = options();
+      out.setOption('tabSize', opts.indent==='\t' ? 4 : opts.indent.length);
+      let result;
+      try{ result = mode==='minify' ? minifySql(src, opts.dialect) : formatSql(src, opts); }
+      catch(e){ result = null; }
+      const problems = sqlProblems(src, opts.dialect);
+      if (result===null){
+        pill.hidden = false; pill.className = 'pill err'; pill.textContent = 'Could not format';
+        api.setStatus('SQL could not be formatted', false); return;
+      }
+      const scroll = out.getScrollInfo();
+      out.setValue(result); out.scrollTo(scroll.left, scroll.top);
+      pill.hidden = false;
+      pill.className = 'pill ' + (problems.length ? 'err' : 'ok');
+      pill.textContent = problems.length ? 'Check input' : (mode==='minify' ? 'Minified' : 'Formatted');
+      if (problems.length){ warn.textContent = problems.join(' ') + ' The output may be laid out wrongly until this is fixed.'; warn.classList.add('show'); }
+      else warn.classList.remove('show');
+      const lines = src.split('\n').length;
+      $c('#sql-in-meta').textContent = lines + (lines===1 ? ' line' : ' lines') + ', ' + src.length + ' chars';
+      api.setStatus(problems.length ? 'SQL formatted with warnings' : (mode==='minify' ? 'SQL minified' : 'SQL formatted'), !problems.length);
+    }
+    cm.on('change', debounce(()=>{ if (autoCb.checked) run(); }, 250));
+    [dialectSel, indentSel, caseSel].forEach(s=>s.addEventListener('change', ()=>run()));
+    autoCb.addEventListener('change', ()=>{ if (autoCb.checked) run(); });
+    $c('[data-a="format"]').addEventListener('click', ()=>run('format'));
+    $c('[data-a="minify"]').addEventListener('click', ()=>run('minify'));
+    $c('[data-a="sample"]').addEventListener('click', ()=>{ cm.setValue(SAMPLE); run('format'); });
+    $c('[data-a="clear"]').addEventListener('click', ()=>{ cm.setValue(''); run(); cm.focus(); });
+    $c('[data-a="copy"]').addEventListener('click', ()=>{
+      if (out.getValue()) copyText(out.getValue(), 'Output copied'); else toast('Nothing to copy yet');
     });
-    container.querySelector('[data-a="copy"]').addEventListener('click', ()=>copyText(cm.getValue()));
-    container.querySelector('[data-a="download"]').addEventListener('click', ()=>download('query.sql', cm.getValue(), 'text/plain'));
-    container._importText = (text,name)=>{ cm.setValue(text); api.setTitle(name); };
-    api.setStatus('Ready');
-    setTimeout(()=>cm.refresh(),30);
+    $c('[data-a="download"]').addEventListener('click', ()=>{
+      if (out.getValue()) download('query.sql', out.getValue(), 'text/plain'); else toast('Nothing to download yet');
+    });
+    container._importText = (text,name)=>{ cm.setValue(text); api.setTitle(name); run('format'); };
+    run('format');
+    setTimeout(()=>{ cm.refresh(); out.refresh(); },30);
     return {
-      getState: ()=>({value: cm.getValue(), dialect: container.querySelector('#sql-dialect').value}),
-      setState: (s)=>{ cm.setValue(s.value||''); if (s.dialect) container.querySelector('#sql-dialect').value = s.dialect; }
+      getState: ()=>({value: cm.getValue(), dialect: dialectSel.value, indent: indentSel.value, keywordCase: caseSel.value, live: autoCb.checked, mode}),
+      setState: (s)=>{
+        cm.setValue(s.value||'');
+        if (s.dialect && [...dialectSel.options].some(o=>o.value===s.dialect)) dialectSel.value = s.dialect;
+        if (s.indent) indentSel.value = s.indent;
+        if (s.keywordCase) caseSel.value = s.keywordCase;
+        if (s.live!==undefined) autoCb.checked = !!s.live;
+        run(s.mode || 'format');
+      }
     };
   }
 });
