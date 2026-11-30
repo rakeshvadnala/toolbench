@@ -722,6 +722,57 @@ function jsonPathString(segs, style){
   }
   return out;
 }
+/* Long child lists render in chunks so a 20,000-item array stays responsive. The first chunk renders,
+   plus any pinned item (selected, matched, or on the way to one); each gap gets a "Show more" button. */
+function appendChunked(ul, items, build, isPinned, chunk=500){
+  const frag = document.createDocumentFragment();
+  let pos = Math.min(chunk, items.length);
+  for (let i=0; i<pos; i++) frag.appendChild(build(items[i]));
+  for (let i=pos; i<items.length; i++){
+    if (!isPinned(items[i])) continue;
+    if (i>pos) frag.appendChild(gap(pos, i));
+    frag.appendChild(build(items[i])); pos = i+1;
+  }
+  if (pos < items.length) frag.appendChild(gap(pos, items.length));
+  ul.appendChild(frag);
+  function gap(from, to){
+    let start = from;
+    const li = el('li',{role:'none'});
+    const btn = el('button',{type:'button', class:'btn ghost jp-hbtn jp-more'});
+    const label = ()=>{ btn.textContent = 'Show '+Math.min(chunk, to-start)+' more ('+(to-start)+' not shown)'; };
+    label();
+    btn.addEventListener('click', ()=>{
+      const end = Math.min(to, start+chunk), f = document.createDocumentFragment();
+      for (let i=start; i<end; i++) f.appendChild(build(items[i]));
+      li.before(f); start = end;
+      if (start >= to) li.remove(); else label();
+    });
+    li.appendChild(btn);
+    return li;
+  }
+}
+/* Keyboard model shared by the path finder trees (WAI-ARIA tree pattern, roving tabindex).
+   Rows are .jp-row; expandable rows carry aria-expanded. */
+function bindTreeKeys(treeEl, toggleRow, selectRow){
+  treeEl.addEventListener('keydown', e=>{
+    const row = e.target.closest('.jp-row'); if (!row) return;
+    const rows = Array.from(treeEl.querySelectorAll('.jp-row'));
+    const i = rows.indexOf(row);
+    const move = r=>{ if (!r) return; row.tabIndex = -1; r.tabIndex = 0; r.focus(); r.scrollIntoView({block:'nearest'}); };
+    const state = row.getAttribute('aria-expanded');
+    if (e.key==='ArrowDown') move(rows[i+1]);
+    else if (e.key==='ArrowUp') move(rows[i-1]);
+    else if (e.key==='Home') move(rows[0]);
+    else if (e.key==='End') move(rows[rows.length-1]);
+    else if (e.key==='ArrowRight'){ if (state==='false') toggleRow(row, true); else move(rows[i+1]); }
+    else if (e.key==='ArrowLeft'){
+      if (state==='true') toggleRow(row, false);
+      else { const parent = row.parentElement.parentElement.closest('li'); move(parent && parent.querySelector(':scope > .jp-row')); }
+    } else if (e.key==='Enter' || e.key===' ') selectRow(row);
+    else return;
+    e.preventDefault();
+  });
+}
 registerTool({
   id:'json-tool', name:'JSON Path Finder', category:'Core Tools', icon:'{ }',
   mount(container, api){
@@ -790,6 +841,7 @@ registerTool({
     let matchKeys = new Set();         // path keys of current matches
     let selectedKey = null;            // path key of the selected node
     let lastMatches = [];
+    const pinned = new Set();          // path keys that must render: matches, the selection, their ancestors
     const rowInfo = new WeakMap();     // row element -> {segs, value}
     const keyOf = segs=>JSON.stringify(segs);
 
@@ -902,9 +954,7 @@ registerTool({
     function buildChildren(value, segs){
       const ul = el('ul',{role:'group'});
       const entries = Array.isArray(value) ? value.map((v,i)=>[i,v]) : Object.keys(value).map(k=>[k,value[k]]);
-      const frag = document.createDocumentFragment();
-      entries.forEach(([k,v])=>frag.appendChild(buildNode(v, segs.concat(k), k)));
-      ul.appendChild(frag);
+      appendChunked(ul, entries, ([k,v])=>buildNode(v, segs.concat(k), k), ([k])=>pinned.size>0 && pinned.has(keyOf(segs.concat(k))));
       return ul;
     }
     function renderTree(){
@@ -942,6 +992,7 @@ registerTool({
     }
     function revealPath(segs){
       for (let i=0;i<segs.length;i++) openOverride.set(keyOf(segs.slice(0,i)), true);
+      for (let i=0;i<=segs.length;i++) pinned.add(keyOf(segs.slice(0,i)));
     }
 
     /* ---- selection and path ---- */
@@ -962,6 +1013,7 @@ registerTool({
     }
     function selectSegs(segs, {fromClick=false, focus=false}={}){
       selectedKey = keyOf(segs);
+      pinned.clear();
       pathInput.value = jsonPathString(segs, styleSel.value);
       matchKeys = new Set([selectedKey]);
       lastMatches = [];
@@ -997,6 +1049,7 @@ registerTool({
       }
       let found = [];
       try{ found = jsonPathQueryPaths(lastParsed, path); }catch(e){ found = []; }
+      pinned.clear();
       lastMatches = found;
       matchKeys = new Set(found.map(m=>keyOf(m.segs)));
       selectedKey = found.length===1 ? keyOf(found[0].segs) : null;
@@ -1035,26 +1088,7 @@ registerTool({
     treeEl.addEventListener('dblclick', e=>{
       const row = e.target.closest('.jp-row'); if (row && !e.target.closest('.jp-tw')) toggleRow(row);
     });
-    treeEl.addEventListener('keydown', e=>{
-      const row = e.target.closest('.jp-row'); if (!row) return;
-      const rows = Array.from(treeEl.querySelectorAll('.jp-row'));
-      const i = rows.indexOf(row);
-      const move = r=>{ if (!r) return; row.tabIndex = -1; r.tabIndex = 0; r.focus(); r.scrollIntoView({block:'nearest'}); };
-      const info = rowInfo.get(row), expandable = info.value && typeof info.value==='object';
-      if (e.key==='ArrowDown') move(rows[i+1]);
-      else if (e.key==='ArrowUp') move(rows[i-1]);
-      else if (e.key==='Home') move(rows[0]);
-      else if (e.key==='End') move(rows[rows.length-1]);
-      else if (e.key==='ArrowRight'){
-        if (expandable && row.getAttribute('aria-expanded')!=='true') toggleRow(row, true);
-        else move(rows[i+1]);
-      } else if (e.key==='ArrowLeft'){
-        if (expandable && row.getAttribute('aria-expanded')==='true') toggleRow(row, false);
-        else { const parent = row.parentElement.parentElement.closest('li'); move(parent && parent.querySelector(':scope > .jp-row')); }
-      } else if (e.key==='Enter' || e.key===' ') selectSegs(info.segs, {focus:true});
-      else return;
-      e.preventDefault();
-    });
+    bindTreeKeys(treeEl, toggleRow, row=>selectSegs(rowInfo.get(row).segs, {focus:true}));
 
     cm.on('change', debounce(()=>{
       tryParse(); runPath();
@@ -1110,6 +1144,9 @@ registerTool({
 
 /* =========================================================================
    TOOL: XML Path Finder (XPath via native document.evaluate)
+   Same layout as JSON Path Finder: XML on the left, a clickable tree on the
+   right, one path bar on top. Clicking a node writes its XPath; typing an
+   XPath highlights what it matches.
    ========================================================================= */
 registerTool({
   id:'xml-tool', name:'XML Path Finder', category:'Core Tools', icon:'</>',
@@ -1120,74 +1157,348 @@ registerTool({
           <button class="btn primary" data-a="format">Beautify</button>
           <button class="btn" data-a="minify">Minify</button>
           <button class="btn ghost" data-a="sample">Load sample</button>
+          <button class="btn ghost" data-a="clear">Clear</button>
           <label class="toggle-row"><input type="checkbox" id="xml-wrap"> Wrap</label>
           <span class="grow"></span>
-          <button class="btn" data-a="copy">Copy</button>
+          <button class="btn" data-a="copy">Copy XML</button>
           <button class="btn" data-a="download">Download</button>
+        </div>
+        <div class="jp-pathbar">
+          <label for="xml-path">XPath</label>
+          <input class="mini jp-path-input" id="xml-path" spellcheck="false" autocomplete="off"
+            placeholder="Click a node in the tree, or type an XPath such as //book[price>25]/title">
+          <span class="pill" id="xml-path-count" aria-live="polite" hidden></span>
+          <select class="mini" id="xml-style" aria-label="Path style" title="Indexed points at this one node. Generic matches every node like it.">
+            <option value="indexed">Indexed (/a/b[2])</option>
+            <option value="generic">Generic (/a/b)</option>
+          </select>
+          <button class="btn" data-a="copy-path">Copy path</button>
         </div>
         <div class="err-banner" id="xml-err"></div>
         <div class="tool-body">
-          <div class="split" style="flex:1.2">
-            <div class="split-header"><span>Editor</span><span class="grow"></span><span class="pill" id="xml-pill">idle</span></div>
+          <div class="split" style="flex:1">
+            <div class="split-header"><span>XML</span><span class="grow"></span><span class="pill" id="xml-pill">idle</span></div>
             <div class="cm-wrap" id="xml-cm"></div>
           </div>
           <div class="split" style="flex:1">
             <div class="split-header">
-              <span>XPath</span>
-              <input class="mini grow" id="xml-path" placeholder="//book[price>25]/title" style="margin-left:8px">
-              <span class="pill ok" id="xml-path-count">0 matches</span>
+              <span>Tree</span><span class="grow"></span>
+              <button class="btn ghost jp-hbtn" data-a="expand">Expand all</button>
+              <button class="btn ghost jp-hbtn" data-a="collapse">Collapse all</button>
             </div>
-            <div class="result-box" id="xml-matches"></div>
+            <div class="vstack">
+              <div class="vpane jp-tree-pane">
+                <div class="jp-tree" id="xml-tree" role="tree" aria-label="XML tree"></div>
+                <div class="jp-selected" id="xml-selected" hidden></div>
+              </div>
+              <div class="vpane jp-matches-pane" id="xml-matches-pane" style="flex:0 0 32%" hidden>
+                <div class="split-header"><span>Matches</span><span class="grow"></span>
+                  <button class="btn ghost jp-hbtn" data-a="copy-matches">Copy all</button>
+                  <button class="icon-btn" data-a="close-matches" title="Hide matches" aria-label="Hide matches">&#10005;</button>
+                </div>
+                <div class="jp-matches" id="xml-matches"></div>
+              </div>
+            </div>
           </div>
         </div>
       </div>`;
-    const cm = CodeMirror(container.querySelector('#xml-cm'), {
+    const $c = sel=>container.querySelector(sel);
+    const cm = CodeMirror($c('#xml-cm'), {
       mode:'xml', lineNumbers:true, theme: cmTheme(),
-      value:'<store>\n  <book>\n    <title>Sapiens</title>\n    <author>Yuval Noah Harari</author>\n    <price>24.5</price>\n  </book>\n  <book>\n    <title>Clean Code</title>\n    <author>Robert C. Martin</author>\n    <price>32.0</price>\n  </book>\n</store>',
+      value:'<store>\n  <book id="b1" lang="en">\n    <title>Sapiens</title>\n    <author>Yuval Noah Harari</author>\n    <price>24.5</price>\n  </book>\n  <book id="b2" lang="en">\n    <title>Clean Code</title>\n    <author>Robert C. Martin</author>\n    <price>32.0</price>\n  </book>\n</store>',
       indentUnit: STATE.indent, tabSize: STATE.indent, viewportMargin:60
     });
-    let lastDoc = null;
+    const treeEl = $c('#xml-tree'), pathInput = $c('#xml-path'), styleSel = $c('#xml-style');
+    const matchesPane = $c('#xml-matches-pane'), selectedEl = $c('#xml-selected');
+    let lastDoc = null, nsMap = {};
+    let defaultDepth = Infinity;       // elements shallower than this start open
+    const openOverride = new Map();    // indexed path -> true/false, set by the user
+    let matchKeys = new Set();         // indexed paths of matched nodes
+    let selectedNode = null;
+    let lastResult = null;             // {nodes:[...]} or {value, type} or {error}
+    const pinned = new Set();          // indexed paths that must render: matches, the selection, their ancestors
+    const rowInfo = new WeakMap();     // row element -> {node, key}
+
+    /* ---- parsing ---- */
     function setPill(ok,msg){
-      const p = container.querySelector('#xml-pill');
+      const p = $c('#xml-pill');
       p.textContent = ok?'Valid XML':'Invalid'; p.className='pill '+(ok?'ok':'err');
-      const bnr = container.querySelector('#xml-err');
+      const bnr = $c('#xml-err');
       if (!ok){ bnr.textContent=msg; bnr.classList.add('show'); } else bnr.classList.remove('show');
       api.setStatus(ok?'Valid XML':'XML error', ok);
     }
     function tryParse(){
       const text = cm.getValue();
+      selectedNode = null;
+      if (!text.trim()){
+        lastDoc = null; $c('#xml-err').classList.remove('show');
+        const p = $c('#xml-pill'); p.textContent = 'Empty'; p.className = 'pill';
+        return false;
+      }
       const doc = new DOMParser().parseFromString(text, 'application/xml');
       const errNode = doc.querySelector('parsererror');
-      if (errNode){ lastDoc=null; setPill(false, errNode.textContent.split('\n')[0]); return false; }
-      lastDoc = doc; setPill(true); return true;
+      if (errNode){
+        // Chrome wraps the message in page boilerplate; the real error sits in the inner div.
+        const msg = ((errNode.querySelector('div') || errNode).textContent || '').trim().split('\n')[0];
+        lastDoc=null; setPill(false, msg || 'Invalid XML'); return false;
+      }
+      lastDoc = doc; setPill(true);
+      // Every prefix declared anywhere in the document, so prefixed paths resolve when evaluated.
+      nsMap = {};
+      const all = doc.getElementsByTagName('*');
+      for (let i=0;i<all.length;i++){
+        if (all[i].prefix && all[i].namespaceURI && !(all[i].prefix in nsMap)) nsMap[all[i].prefix] = all[i].namespaceURI;
+      }
+      if (defaultDepth !== 1) defaultDepth = all.length > 1500 ? 2 : Infinity;
+      return true;
     }
-    function runPath(){
-      const path = container.querySelector('#xml-path').value;
-      const countEl = container.querySelector('#xml-path-count');
-      const box = container.querySelector('#xml-matches');
-      box.innerHTML=''; countEl.textContent='0 matches'; countEl.className='pill ok';
-      if (!lastDoc || !path.trim()) return;
-      try{
-        const result = lastDoc.evaluate(path, lastDoc, null, XPathResult.ANY_TYPE, null);
-        let node, list=[], type=result.resultType;
-        if (type===XPathResult.NUMBER_TYPE){ list=[result.numberValue]; }
-        else if (type===XPathResult.STRING_TYPE){ list=[result.stringValue]; }
-        else if (type===XPathResult.BOOLEAN_TYPE){ list=[result.booleanValue]; }
-        else { while((node=result.iterateNext())) list.push(node); }
-        countEl.textContent = list.length + ' match' + (list.length===1?'':'es');
-        countEl.className = 'pill ' + (list.length?'ok':'err');
-        list.slice(0,200).forEach((n,i)=>{
-          let text;
-          if (n && n.nodeType){ text = n.nodeType===2 ? `${n.name}="${n.value}"` : new XMLSerializer().serializeToString(n); }
-          else text = String(n);
-          const row = el('div',{style:'display:flex;gap:8px;align-items:flex-start;padding:3px 0;border-bottom:1px solid var(--border-soft)'});
-          row.appendChild(el('span',{style:'color:var(--text-dim);min-width:26px'},'#'+i));
-          row.appendChild(el('span',{style:'flex:1;white-space:pre-wrap;word-break:break-all'}, text));
-          row.appendChild(el('span',{class:'icon-btn',onclick:()=>copyText(text)},'⧉'));
-          box.appendChild(row);
+
+    /* ---- XPath for a node ---- */
+    function sameName(a, b){ return a.nodeType===1 && b.nodeType===1 && a.localName===b.localName && a.namespaceURI===b.namespaceURI; }
+    function stepName(n){
+      if (n.prefix) return n.prefix+':'+n.localName;
+      // An element in a default namespace cannot be named by a bare name in XPath 1.0.
+      if (n.namespaceURI) return "*[local-name()='"+n.localName+"']";
+      return n.localName;
+    }
+    function step(n, indexed){
+      const parent = n.parentNode;
+      if (n.nodeType===2) return '@'+n.name;
+      let name, same;
+      if (n.nodeType===1){ name = stepName(n); same = c=>sameName(c, n); }
+      else if (n.nodeType===3 || n.nodeType===4){ name = 'text()'; same = c=>c.nodeType===3 || c.nodeType===4; }
+      else if (n.nodeType===8){ name = 'comment()'; same = c=>c.nodeType===8; }
+      else return '';
+      if (!indexed || !parent || parent.nodeType===9) return name;
+      let idx = 0, count = 0;
+      for (const c of parent.childNodes){ if (same(c)){ count++; if (c===n) idx = count; } }
+      return count>1 ? name+'['+idx+']' : name;
+    }
+    function xpathOf(n, indexed){
+      const parts = [];
+      let cur = n;
+      if (n.nodeType===2){ parts.unshift(step(n)); cur = n.ownerElement; }
+      for (; cur && cur.nodeType!==9; cur = cur.parentNode) parts.unshift(step(cur, indexed));
+      return '/'+parts.join('/');
+    }
+    const keyOf = n=>xpathOf(n, true);
+    // The selected node's path, worked out once rather than for every row drawn.
+    let selCache = {node:null, key:null};
+    const selectedKey = ()=>{ if (selCache.node!==selectedNode) selCache = {node:selectedNode, key:selectedNode ? keyOf(selectedNode) : null}; return selCache.key; };
+
+    /* ---- tree ---- */
+    const isBlank = n=>n.nodeType===3 && !n.nodeValue.trim();
+    function visibleKids(elm){
+      return Array.from(elm.childNodes).filter(c=>(c.nodeType===1 || c.nodeType===3 || c.nodeType===4 || c.nodeType===8) && !isBlank(c));
+    }
+    // An element holding only text (no attributes) reads as one row: title: "Sapiens"
+    function isTextLeaf(elm){
+      const kids = visibleKids(elm);
+      return elm.attributes.length===0 && kids.length<=1 && (!kids.length || kids[0].nodeType===3 || kids[0].nodeType===4);
+    }
+    function clip(s, n){ s = String(s); return s.length>n ? s.slice(0,n)+'…' : s; }
+    function isOpen(key, depth){ return openOverride.has(key) ? openOverride.get(key) : depth < defaultDepth; }
+    function buildNode(n, key, depth){
+      const li = el('li',{role:'none'});
+      const row = el('div',{class:'jp-row', role:'treeitem', tabindex:'-1', 'aria-level':String(depth+1)});
+      rowInfo.set(row, {node:n, key});
+      if (matchKeys.has(key)) row.classList.add('is-match');
+      if (selectedNode && selectedKey()===key){ row.classList.add('is-selected'); row.setAttribute('aria-selected','true'); }
+      const expandable = n.nodeType===1 && !isTextLeaf(n);
+      row.appendChild(el('span',{class:'jp-tw','aria-hidden':'true'}, expandable ? '▸' : ''));
+      let html = '';
+      if (n.nodeType===1){
+        html = '<span class="key">'+escapeHtml(n.nodeName)+'</span>';
+        if (expandable){
+          const count = n.attributes.length + visibleKids(n).length;
+          html += ' <span class="jp-sum">('+count+')</span>';
+        } else {
+          html += '<span class="jp-colon">:</span> <span class="str">"'+escapeHtml(clip(n.textContent.trim(), 200))+'"</span>';
+        }
+      } else if (n.nodeType===2){
+        html = '<span class="bool">@'+escapeHtml(n.name)+'</span><span class="jp-colon">:</span> <span class="str">"'+escapeHtml(clip(n.value, 200))+'"</span>';
+      } else if (n.nodeType===8){
+        html = '<span class="jp-idx">&lt;!-- '+escapeHtml(clip(n.nodeValue.trim(), 120))+' --&gt;</span>';
+      } else {
+        html = '<span class="jp-idx">text</span><span class="jp-colon">:</span> <span class="str">"'+escapeHtml(clip(n.nodeValue.trim(), 200))+'"</span>';
+      }
+      row.insertAdjacentHTML('beforeend', html);
+      li.appendChild(row);
+      if (expandable){
+        const open = isOpen(key, depth);
+        row.setAttribute('aria-expanded', String(open));
+        if (open) li.appendChild(buildChildren(n, key, depth));
+      }
+      return li;
+    }
+    function buildChildren(elm, key, depth){
+      const ul = el('ul',{role:'group'});
+      const items = [];
+      for (const a of elm.attributes) items.push([a, key+'/@'+a.name]);
+      // Child keys are built incrementally (same rule as xpathOf) so large trees stay linear.
+      // Positions count blank text nodes too, so they match what XPath itself counts.
+      const kinds = Array.from(elm.childNodes, c=>c.nodeType===1 ? 'e:'+c.namespaceURI+'|'+c.localName
+        : (c.nodeType===3 || c.nodeType===4) ? 't' : c.nodeType===8 ? 'c' : null);
+      const counts = new Map(), running = new Map();
+      kinds.forEach(k=>{ if (k) counts.set(k, (counts.get(k)||0)+1); });
+      elm.childNodes.forEach((c,i)=>{
+        const k = kinds[i]; if (!k) return;
+        const idx = (running.get(k)||0)+1; running.set(k, idx);
+        if (isBlank(c)) return;
+        const base = c.nodeType===1 ? stepName(c) : c.nodeType===8 ? 'comment()' : 'text()';
+        items.push([c, key+'/'+base+(counts.get(k)>1 ? '['+idx+']' : '')]);
+      });
+      appendChunked(ul, items, ([c,k])=>buildNode(c, k, depth+1), ([,k])=>pinned.has(k));
+      return ul;
+    }
+    function renderTree(){
+      const scroll = treeEl.scrollTop;
+      treeEl.innerHTML = '';
+      if (!lastDoc){
+        treeEl.innerHTML = '<p class="jp-empty">'+(cm.getValue().trim()
+          ? 'The tree appears once the XML on the left is valid.'
+          : 'Paste XML on the left, or use Load sample. Click any node here to get its XPath.')+'</p>';
+        renderSelected(); return;
+      }
+      const root = lastDoc.documentElement;
+      const ul = el('ul',{role:'none'});
+      ul.appendChild(buildNode(root, '/'+stepName(root), 0));
+      treeEl.appendChild(ul);
+      treeEl.scrollTop = scroll;
+      const focusRow = treeEl.querySelector('.jp-row.is-selected') || treeEl.querySelector('.jp-row');
+      if (focusRow) focusRow.tabIndex = 0;
+      renderSelected();
+    }
+    function toggleRow(row, force){
+      const info = rowInfo.get(row);
+      if (!info || !row.hasAttribute('aria-expanded')) return;
+      const li = row.parentElement;
+      const open = force===undefined ? row.getAttribute('aria-expanded')!=='true' : force;
+      openOverride.set(info.key, open);
+      row.setAttribute('aria-expanded', String(open));
+      const ul = li.querySelector(':scope > ul');
+      if (open && !ul) li.appendChild(buildChildren(info.node, info.key, +row.getAttribute('aria-level')-1));
+      if (!open && ul) ul.remove();
+    }
+    function setAll(open){ openOverride.clear(); defaultDepth = open ? Infinity : 1; renderTree(); }
+    function revealNode(n){
+      pinned.add(keyOf(n));
+      let cur = n.nodeType===2 ? n.ownerElement : n.parentNode;
+      for (; cur && cur.nodeType===1; cur = cur.parentNode){ const k = keyOf(cur); openOverride.set(k, true); pinned.add(k); }
+    }
+
+    /* ---- selection ---- */
+    function nodeValue(n){
+      if (n.nodeType===2) return n.value;
+      if (n.nodeType===1) return isTextLeaf(n) ? n.textContent.trim() : new XMLSerializer().serializeToString(n);
+      return n.nodeValue.trim();
+    }
+    function renderSelected(){
+      const n = selectedNode;
+      if (!n || !lastDoc){ selectedEl.hidden = true; return; }
+      let kind;
+      if (n.nodeType===1) kind = isTextLeaf(n) ? 'element, text '+n.textContent.trim().length+' chars' : 'element, '+(n.attributes.length+visibleKids(n).length)+' children';
+      else kind = n.nodeType===2 ? 'attribute' : n.nodeType===8 ? 'comment' : 'text';
+      const v = nodeValue(n);
+      selectedEl.hidden = false; selectedEl.innerHTML = '';
+      selectedEl.append(
+        el('span',{class:'jp-type'}, kind),
+        el('code',{class:'jp-preview'}, clip(v.replace(/\s+/g,' '), 300)),
+        el('button',{class:'btn ghost jp-hbtn', type:'button', onclick:()=>copyText(v, 'Value copied')}, 'Copy value'));
+    }
+    function selectRow(row, {fromClick=false}={}){
+      const info = rowInfo.get(row); if (!info) return;
+      selectedNode = info.node;
+      pathInput.value = xpathOf(info.node, styleSel.value==='indexed');
+      runPath({keepSelection:true});
+      const r = treeEl.querySelector('.jp-row.is-selected');
+      if (r){
+        treeEl.querySelectorAll('.jp-row[tabindex="0"]').forEach(x=>x.tabIndex=-1);
+        r.tabIndex = 0;
+        if (!fromClick) r.scrollIntoView({block:'nearest'});
+        r.focus({preventScroll:fromClick});
+      }
+    }
+    function setCount(text, ok){
+      const c = $c('#xml-path-count');
+      if (text===null){ c.hidden = true; return; }
+      c.hidden = false; c.textContent = text; c.className = 'pill ' + (ok ? 'ok' : 'err');
+    }
+    function syncMatchesSplitter(){
+      const bar = matchesPane.previousElementSibling;
+      if (bar && bar.classList.contains('splitter-h')) bar.hidden = matchesPane.hidden;
+    }
+    function evaluate(path){
+      const resolver = prefix=>nsMap[prefix] || null;
+      const r = lastDoc.evaluate(path, lastDoc, resolver, XPathResult.ANY_TYPE, null);
+      if (r.resultType===XPathResult.NUMBER_TYPE) return {value:r.numberValue, type:'number'};
+      if (r.resultType===XPathResult.STRING_TYPE) return {value:r.stringValue, type:'string'};
+      if (r.resultType===XPathResult.BOOLEAN_TYPE) return {value:r.booleanValue, type:'boolean'};
+      const nodes = []; let n; while ((n = r.iterateNext())) nodes.push(n);
+      return {nodes};
+    }
+    function runPath({keepSelection=false}={}){
+      const path = pathInput.value.trim();
+      if (!keepSelection) selectedNode = null;
+      if (!lastDoc || !path){
+        matchKeys = new Set(); lastResult = null;
+        setCount(null); matchesPane.hidden = true; syncMatchesSplitter(); renderTree(); return;
+      }
+      try{ lastResult = evaluate(path); }catch(e){ lastResult = {error: e.message}; }
+      pinned.clear();
+      if (selectedNode) revealNode(selectedNode);
+      if (lastResult.nodes){
+        const nodes = lastResult.nodes;
+        matchKeys = new Set(nodes.map(keyOf));
+        if (!keepSelection && nodes.length===1) selectedNode = nodes[0];
+        nodes.slice(0,200).forEach(revealNode);
+        setCount(nodes.length + (nodes.length===1 ? ' match' : ' matches'), nodes.length>0);
+      } else {
+        matchKeys = new Set();
+        if (lastResult.error) setCount('Invalid XPath', false);
+        else setCount(lastResult.type+' result', true);
+      }
+      renderMatches();
+      renderTree();
+      if (!keepSelection){ const first = treeEl.querySelector('.jp-row.is-match'); if (first) first.scrollIntoView({block:'nearest'}); }
+    }
+    function renderMatches(){
+      const box = $c('#xml-matches');
+      box.innerHTML = '';
+      const r = lastResult;
+      matchesPane.hidden = !r || (r.nodes && r.nodes.length===1);
+      syncMatchesSplitter();
+      if (!r) return;
+      if (r.error){ box.appendChild(el('p',{class:'jp-empty'}, 'This XPath does not parse. Check brackets and quotes, or click a node in the tree to start from a real path.')); return; }
+      if (!r.nodes){
+        box.appendChild(el('div',{class:'jp-match'}, el('span',{class:'jp-match-path'}, 'Result ('+r.type+')'), el('span',{class:'jp-match-val'}, String(r.value))));
+        return;
+      }
+      if (!r.nodes.length){ box.appendChild(el('p',{class:'jp-empty'}, 'Nothing matches this XPath. Check the element names, or click a node in the tree to start from a real path.')); return; }
+      r.nodes.slice(0,500).forEach(n=>{
+        const b = el('button',{type:'button', class:'jp-match', title:'Show in tree'},
+          el('span',{class:'jp-match-path'}, xpathOf(n, true)),
+          el('span',{class:'jp-match-val'}, clip(nodeValue(n).replace(/\s+/g,' '), 200)));
+        b.addEventListener('click', ()=>{
+          selectedNode = n; revealNode(n); renderTree();
+          const row = treeEl.querySelector('.jp-row.is-selected'); if (row) row.scrollIntoView({block:'nearest'});
         });
-      }catch(e){ countEl.textContent='Invalid XPath'; countEl.className='pill err'; }
+        box.appendChild(b);
+      });
+      if (r.nodes.length>500) box.appendChild(el('p',{class:'jp-empty'}, 'Showing the first 500 of '+r.nodes.length+' matches.'));
     }
+
+    /* ---- events ---- */
+    treeEl.addEventListener('click', e=>{
+      const row = e.target.closest('.jp-row'); if (!row) return;
+      if (e.target.closest('.jp-tw') && row.hasAttribute('aria-expanded')){ toggleRow(row); return; }
+      selectRow(row, {fromClick:true});
+    });
+    treeEl.addEventListener('dblclick', e=>{
+      const row = e.target.closest('.jp-row'); if (row && !e.target.closest('.jp-tw')) toggleRow(row);
+    });
+    bindTreeKeys(treeEl, toggleRow, row=>selectRow(row));
+
     function formatXml(text){
       const doc = new DOMParser().parseFromString(text,'application/xml');
       if (doc.querySelector('parsererror')) throw new Error('Cannot format invalid XML');
@@ -1209,27 +1520,45 @@ registerTool({
       return Array.from(doc.childNodes).map(n=>serialize(n,0)).join('').trim();
     }
     cm.on('change', debounce(()=>{ tryParse(); runPath(); }, 220));
-    container.querySelector('#xml-path').addEventListener('input', debounce(runPath, 150));
-    const xmlWrapCb = container.querySelector('#xml-wrap');
+    pathInput.addEventListener('input', debounce(()=>runPath(), 150));
+    pathInput.addEventListener('keydown', e=>{ if (e.key==='Enter'){ e.preventDefault(); runPath(); } });
+    styleSel.addEventListener('change', ()=>{
+      if (selectedNode){ pathInput.value = xpathOf(selectedNode, styleSel.value==='indexed'); runPath({keepSelection:true}); }
+    });
+    const xmlWrapCb = $c('#xml-wrap');
     xmlWrapCb.addEventListener('change', ()=>{ cm.setOption('lineWrapping', xmlWrapCb.checked); setTimeout(()=>cm.refresh(),10); });
-    container.querySelector('[data-a="format"]').addEventListener('click', ()=>{
+    $c('[data-a="format"]').addEventListener('click', ()=>{
       try{ cm.setValue(formatXml(cm.getValue())); toast('Formatted','ok'); }catch(e){ toast(e.message,'err'); }
     });
-    container.querySelector('[data-a="minify"]').addEventListener('click', ()=>{
+    $c('[data-a="minify"]').addEventListener('click', ()=>{
       if (tryParse()) cm.setValue(new XMLSerializer().serializeToString(lastDoc).replace(/>\s+</g,'><').trim());
     });
-    container.querySelector('[data-a="sample"]').addEventListener('click', ()=>{
-      cm.setValue('<store>\n  <book><title>Sapiens</title><price>24.5</price></book>\n  <book><title>Clean Code</title><price>32.0</price></book>\n</store>');
+    $c('[data-a="sample"]').addEventListener('click', ()=>{
+      cm.setValue('<?xml version="1.0"?>\n<catalog xmlns:dc="http://purl.org/dc/elements/1.1/">\n  <!-- two records -->\n  <record id="r1">\n    <dc:title>Sapiens</dc:title>\n    <dc:creator>Yuval Noah Harari</dc:creator>\n    <price currency="GBP">24.5</price>\n  </record>\n  <record id="r2">\n    <dc:title>Clean Code</dc:title>\n    <dc:creator>Robert C. Martin</dc:creator>\n    <price currency="USD">32.0</price>\n  </record>\n</catalog>');
     });
-    container.querySelector('[data-a="copy"]').addEventListener('click', ()=>copyText(cm.getValue()));
-    container.querySelector('[data-a="download"]').addEventListener('click', ()=>download('data.xml', cm.getValue(), 'application/xml'));
-    container._importText = (text,name)=>{ cm.setValue(text); api.setTitle(name); tryParse(); };
-    tryParse();
-    setTimeout(()=>cm.refresh(),30);
+    $c('[data-a="clear"]').addEventListener('click', ()=>{ cm.setValue(''); pathInput.value=''; tryParse(); runPath(); cm.focus(); });
+    $c('[data-a="copy"]').addEventListener('click', ()=>copyText(cm.getValue()));
+    $c('[data-a="download"]').addEventListener('click', ()=>download('data.xml', cm.getValue(), 'application/xml'));
+    $c('[data-a="copy-path"]').addEventListener('click', ()=>{
+      if (pathInput.value.trim()) copyText(pathInput.value.trim(), 'XPath copied');
+      else toast('Click a node in the tree first');
+    });
+    $c('[data-a="expand"]').addEventListener('click', ()=>setAll(true));
+    $c('[data-a="collapse"]').addEventListener('click', ()=>setAll(false));
+    $c('[data-a="copy-matches"]').addEventListener('click', ()=>{
+      const r = lastResult; if (!r) return;
+      copyText(r.nodes ? r.nodes.map(nodeValue).join('\n') : String(r.value), 'Matches copied');
+    });
+    $c('[data-a="close-matches"]').addEventListener('click', ()=>{ matchesPane.hidden = true; syncMatchesSplitter(); });
+
+    container._importText = (text,name)=>{ cm.setValue(text); api.setTitle(name); tryParse(); runPath(); };
+    tryParse(); renderTree();
+    setTimeout(()=>{ cm.refresh(); syncMatchesSplitter(); },30);
     return {
-      getState: ()=>({value: cm.getValue(), path: container.querySelector('#xml-path').value, wrap: xmlWrapCb.checked}),
+      getState: ()=>({value: cm.getValue(), path: pathInput.value, wrap: xmlWrapCb.checked, style: styleSel.value}),
       setState: (s)=>{
-        cm.setValue(s.value||''); container.querySelector('#xml-path').value = s.path||'';
+        cm.setValue(s.value||''); pathInput.value = s.path||'';
+        if (s.style) styleSel.value = s.style;
         xmlWrapCb.checked = !!s.wrap; cm.setOption('lineWrapping', xmlWrapCb.checked);
         tryParse(); runPath();
       }

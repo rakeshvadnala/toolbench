@@ -403,6 +403,7 @@ table.kv td:first-child{color:var(--text-secondary);width:150px;font-family:var(
 .jp-pathbar .jp-path-input{flex:1;min-width:0;font-family:var(--mono);font-size:13px;}
 .jp-pathbar .pill[hidden]{display:none;}
 .jp-hbtn{min-height:24px;padding:2px 8px;font-size:11.5px;}
+.jp-more{margin:4px 0 6px 23px;}
 .jp-tree-pane{flex:1 1 0;}
 .jp-tree{flex:1;min-height:0;overflow:auto;font-family:var(--mono);font-size:12.5px;padding:6px 0 12px;background:var(--bg-input);}
 .jp-tree ul{list-style:none;margin:0;padding:0;}
