@@ -1045,6 +1045,95 @@ function sortJsonKeys(v){
   return v;
 }
 
+/* ---- XML formatting, shared by XML Beautifier and XML Path Finder ----
+   Parses with the browser's DOMParser, then writes the tree back out. Text and attribute values are
+   re-escaped, and comments, CDATA, processing instructions, the DOCTYPE and the <?xml?> declaration
+   are kept. Elements that mix text with child elements, or carry xml:space="preserve", are written
+   exactly as they were, because adding line breaks there would change the document's text. */
+function parseXml(text){
+  const doc = new DOMParser().parseFromString(text, 'application/xml');
+  const err = doc.querySelector('parsererror');
+  if (!err) return {doc};
+  // Chrome: "error on line 3 at column 9: ..."; Firefox: "... Line Number 3, Column 9:"
+  const raw = ((err.querySelector('div') || err).textContent || '').trim();
+  const m = /line (\d+) at column (\d+):\s*(.*)/i.exec(raw) || /Line Number (\d+), Column (\d+):\s*(.*)/i.exec(err.textContent||'');
+  return {error: m ? {line:+m[1], col:+m[2], message:m[3].split('\n')[0].trim()} : {line:null, col:null, message:raw.split('\n')[0] || 'Invalid XML'}};
+}
+const xmlEscText = s=>s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+const xmlEscAttr = s=>s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;').replace(/\n/g,'&#10;').replace(/\t/g,'&#9;').replace(/\r/g,'&#13;');
+function formatXml(text, opts={}){
+  const indent = opts.indent===undefined ? '  ' : opts.indent;
+  const minify = !!opts.minify, selfClose = opts.selfClose!==false, keepComments = opts.keepComments!==false;
+  const parsed = parseXml(text);
+  if (parsed.error) throw Object.assign(new Error(parsed.error.message), parsed.error);
+  const doc = parsed.doc;
+  const decl = /^\s*(<\?xml\b[^?]*\?>)/.exec(text);
+  const nl = minify ? '' : '\n';
+  const pad = d=>minify ? '' : indent.repeat(d);
+  const attrs = el=>Array.from(el.attributes).map(a=>' '+a.name+'="'+xmlEscAttr(a.value)+'"').join('');
+  const raw = n=>new XMLSerializer().serializeToString(n);
+  const isBlank = n=>(n.nodeType===3) && !n.nodeValue.trim();
+  function node(n, d){
+    switch (n.nodeType){
+      case 1: {
+        const kids = Array.from(n.childNodes).filter(c=>!isBlank(c) && (keepComments || c.nodeType!==8));
+        const open = '<'+n.nodeName+attrs(n);
+        if (n.getAttribute('xml:space')==='preserve') return pad(d)+raw(n)+nl;
+        if (!kids.length) return pad(d)+open+(selfClose ? '/>' : '></'+n.nodeName+'>')+nl;
+        const hasText = kids.some(c=>c.nodeType===3 || c.nodeType===4);
+        const hasOther = kids.some(c=>c.nodeType!==3 && c.nodeType!==4);
+        if (hasText && !hasOther){
+          // Text-only element: one line, surrounding whitespace trimmed.
+          const inner = kids.map(c=>c.nodeType===4 ? '<![CDATA['+c.nodeValue+']]>' : xmlEscText(c.nodeValue)).join('');
+          return pad(d)+open+'>'+(kids.length===1 && kids[0].nodeType===3 ? inner.trim() : inner)+'</'+n.nodeName+'>'+nl;
+        }
+        if (hasText && hasOther){
+          // Mixed content: keep it exactly as written.
+          return pad(d)+open+'>'+Array.from(n.childNodes).map(c=>c.nodeType===8 && !keepComments ? '' : c.nodeType===3 ? xmlEscText(c.nodeValue) : raw(c)).join('')+'</'+n.nodeName+'>'+nl;
+        }
+        return pad(d)+open+'>'+nl+kids.map(c=>node(c, d+1)).join('')+pad(d)+'</'+n.nodeName+'>'+nl;
+      }
+      case 4: return pad(d)+'<![CDATA['+n.nodeValue+']]>'+nl;
+      case 8: return keepComments ? pad(d)+'<!--'+(minify ? n.nodeValue.trim() : n.nodeValue)+'-->'+nl : '';
+      case 7: return pad(d)+'<?'+n.target+(n.data ? ' '+n.data : '')+'?>'+nl;
+      case 10: return raw(n)+nl;
+      case 3: return n.nodeValue.trim() ? pad(d)+xmlEscText(n.nodeValue.trim())+nl : '';
+      default: return '';
+    }
+  }
+  let out = decl ? decl[1]+nl : '';
+  for (const c of doc.childNodes) out += node(c, 0);
+  return minify ? out : out.replace(/\n+$/,'');
+}
+/* Location helpers for XPath: one step name per element, namespace-aware. */
+function xmlStepName(n){
+  if (n.prefix) return n.prefix+':'+n.localName;
+  // An element in a default namespace cannot be named by a bare name in XPath 1.0.
+  if (n.namespaceURI) return "*[local-name()='"+n.localName+"']";
+  return n.localName;
+}
+function xmlXPathOf(n, indexed){
+  const same = (a,b)=>a.nodeType===1 && b.nodeType===1 && a.localName===b.localName && a.namespaceURI===b.namespaceURI;
+  const step = (x)=>{
+    if (x.nodeType===2) return '@'+x.name;
+    let name, match;
+    if (x.nodeType===1){ name = xmlStepName(x); match = c=>same(c, x); }
+    else if (x.nodeType===3 || x.nodeType===4){ name = 'text()'; match = c=>c.nodeType===3 || c.nodeType===4; }
+    else if (x.nodeType===8){ name = 'comment()'; match = c=>c.nodeType===8; }
+    else return '';
+    const parent = x.parentNode;
+    if (!indexed || !parent || parent.nodeType===9) return name;
+    let idx = 0, count = 0;
+    for (const c of parent.childNodes){ if (match(c)){ count++; if (c===x) idx = count; } }
+    return count>1 ? name+'['+idx+']' : name;
+  };
+  const parts = [];
+  let cur = n;
+  if (n.nodeType===2){ parts.unshift(step(n)); cur = n.ownerElement; }
+  for (; cur && cur.nodeType!==9; cur = cur.parentNode) parts.unshift(step(cur));
+  return '/'+parts.join('/');
+}
+
 /* ---- Simple LCS-based line diff ---- */
 function lineDiff(a, b){
   const A = a.split('\n'), B = b.split('\n');
@@ -1864,9 +1953,8 @@ registerTool({
       const doc = new DOMParser().parseFromString(text, 'application/xml');
       const errNode = doc.querySelector('parsererror');
       if (errNode){
-        // Chrome wraps the message in page boilerplate; the real error sits in the inner div.
-        const msg = ((errNode.querySelector('div') || errNode).textContent || '').trim().split('\n')[0];
-        lastDoc=null; setPill(false, msg || 'Invalid XML'); return false;
+        const e = parseXml(text).error;
+        lastDoc=null; setPill(false, (e.line ? 'Line '+e.line+', column '+e.col+': ' : '')+e.message); return false;
       }
       lastDoc = doc; setPill(true);
       // Every prefix declared anywhere in the document, so prefixed paths resolve when evaluated.
@@ -1880,33 +1968,7 @@ registerTool({
     }
 
     /* ---- XPath for a node ---- */
-    function sameName(a, b){ return a.nodeType===1 && b.nodeType===1 && a.localName===b.localName && a.namespaceURI===b.namespaceURI; }
-    function stepName(n){
-      if (n.prefix) return n.prefix+':'+n.localName;
-      // An element in a default namespace cannot be named by a bare name in XPath 1.0.
-      if (n.namespaceURI) return "*[local-name()='"+n.localName+"']";
-      return n.localName;
-    }
-    function step(n, indexed){
-      const parent = n.parentNode;
-      if (n.nodeType===2) return '@'+n.name;
-      let name, same;
-      if (n.nodeType===1){ name = stepName(n); same = c=>sameName(c, n); }
-      else if (n.nodeType===3 || n.nodeType===4){ name = 'text()'; same = c=>c.nodeType===3 || c.nodeType===4; }
-      else if (n.nodeType===8){ name = 'comment()'; same = c=>c.nodeType===8; }
-      else return '';
-      if (!indexed || !parent || parent.nodeType===9) return name;
-      let idx = 0, count = 0;
-      for (const c of parent.childNodes){ if (same(c)){ count++; if (c===n) idx = count; } }
-      return count>1 ? name+'['+idx+']' : name;
-    }
-    function xpathOf(n, indexed){
-      const parts = [];
-      let cur = n;
-      if (n.nodeType===2){ parts.unshift(step(n)); cur = n.ownerElement; }
-      for (; cur && cur.nodeType!==9; cur = cur.parentNode) parts.unshift(step(cur, indexed));
-      return '/'+parts.join('/');
-    }
+    const stepName = xmlStepName, xpathOf = xmlXPathOf;
     const keyOf = n=>xpathOf(n, true);
     // The selected node's path, worked out once rather than for every row drawn.
     let selCache = {node:null, key:null};
@@ -2125,26 +2187,6 @@ registerTool({
     });
     bindTreeKeys(treeEl, toggleRow, row=>selectRow(row));
 
-    function formatXml(text){
-      const doc = new DOMParser().parseFromString(text,'application/xml');
-      if (doc.querySelector('parsererror')) throw new Error('Cannot format invalid XML');
-      const serialize = (node, depth)=>{
-        const pad = ' '.repeat(depth*STATE.indent);
-        if (node.nodeType===3){ const t=node.textContent.trim(); return t? pad+t+'\n':''; }
-        if (node.nodeType!==1) return '';
-        const attrs = Array.from(node.attributes||[]).map(a=>` ${a.name}="${a.value}"`).join('');
-        const children = Array.from(node.childNodes).filter(c=>!(c.nodeType===3 && !c.textContent.trim()));
-        if (!children.length) return `${pad}<${node.tagName}${attrs}/>\n`;
-        if (children.length===1 && children[0].nodeType===3){
-          return `${pad}<${node.tagName}${attrs}>${children[0].textContent.trim()}</${node.tagName}>\n`;
-        }
-        let out = `${pad}<${node.tagName}${attrs}>\n`;
-        children.forEach(c=>out+=serialize(c, depth+1));
-        out += `${pad}</${node.tagName}>\n`;
-        return out;
-      };
-      return Array.from(doc.childNodes).map(n=>serialize(n,0)).join('').trim();
-    }
     cm.on('change', debounce(()=>{ tryParse(); runPath(); }, 220));
     pathInput.addEventListener('input', debounce(()=>runPath(), 150));
     pathInput.addEventListener('keydown', e=>{ if (e.key==='Enter'){ e.preventDefault(); runPath(); } });
@@ -2154,10 +2196,11 @@ registerTool({
     const xmlWrapCb = $c('#xml-wrap');
     xmlWrapCb.addEventListener('change', ()=>{ cm.setOption('lineWrapping', xmlWrapCb.checked); setTimeout(()=>cm.refresh(),10); });
     $c('[data-a="format"]').addEventListener('click', ()=>{
-      try{ cm.setValue(formatXml(cm.getValue())); toast('Formatted','ok'); }catch(e){ toast(e.message,'err'); }
+      try{ cm.setValue(formatXml(cm.getValue(), {indent: ' '.repeat(STATE.indent)})); toast('Formatted','ok'); }
+      catch(e){ toast('Cannot format invalid XML'+(e.line ? ' (line '+e.line+', column '+e.col+')' : ''),'err'); }
     });
     $c('[data-a="minify"]').addEventListener('click', ()=>{
-      if (tryParse()) cm.setValue(new XMLSerializer().serializeToString(lastDoc).replace(/>\s+</g,'><').trim());
+      try{ cm.setValue(formatXml(cm.getValue(), {minify:true})); }catch(e){ toast('Cannot minify invalid XML','err'); }
     });
     $c('[data-a="sample"]').addEventListener('click', ()=>{
       cm.setValue('<?xml version="1.0"?>\n<catalog xmlns:dc="http://purl.org/dc/elements/1.1/">\n  <!-- two records -->\n  <record id="r1">\n    <dc:title>Sapiens</dc:title>\n    <dc:creator>Yuval Noah Harari</dc:creator>\n    <price currency="GBP">24.5</price>\n  </record>\n  <record id="r2">\n    <dc:title>Clean Code</dc:title>\n    <dc:creator>Robert C. Martin</dc:creator>\n    <price currency="USD">32.0</price>\n  </record>\n</catalog>');
@@ -2187,6 +2230,255 @@ registerTool({
         if (s.style) styleSel.value = s.style;
         xmlWrapCb.checked = !!s.wrap; cm.setOption('lineWrapping', xmlWrapCb.checked);
         tryParse(); runPath();
+      }
+    };
+  }
+});
+
+/* =========================================================================
+   TOOL: XML Beautifier
+   Input on the left; output on the right as formatted code or a tree.
+   Validates as you type and points at the exact line and column of an error.
+   ========================================================================= */
+registerTool({
+  id:'xml-beautifier', name:'XML Beautifier', category:'Core Tools', icon:'<…>',
+  mount(container, api){
+    container.innerHTML = `
+      <div class="tool-shell">
+        <div class="tool-toolbar">
+          <button class="btn primary" data-a="format">Beautify</button>
+          <button class="btn" data-a="minify">Minify</button>
+          <label class="toggle-row sql-opt">Indent
+            <select class="mini" id="xb-indent"><option value="2">2 spaces</option><option value="3">3 spaces</option><option value="4">4 spaces</option><option value="tab">Tab</option></select></label>
+          <label class="toggle-row" title="Write empty elements as &lt;tag/&gt; instead of &lt;tag&gt;&lt;/tag&gt;"><input type="checkbox" id="xb-selfclose" checked> Self-close empty</label>
+          <label class="toggle-row"><input type="checkbox" id="xb-comments" checked> Keep comments</label>
+          <label class="toggle-row" title="Update the output as you type"><input type="checkbox" id="xb-live" checked> Live</label>
+          <span class="grow"></span>
+          <button class="btn ghost" data-a="sample">Load sample</button>
+          <button class="btn ghost" data-a="clear">Clear</button>
+        </div>
+        <div class="err-banner" id="xb-err" role="status"></div>
+        <div class="tool-body">
+          <div class="split" style="flex:1">
+            <div class="split-header"><span>Input</span><span class="grow"></span><span class="sql-meta" id="xb-in-meta"></span></div>
+            <div class="cm-wrap" id="xb-in"></div>
+          </div>
+          <div class="split" style="flex:1">
+            <div class="split-header"><span>Output</span>
+              <div class="segmented" role="radiogroup" aria-label="Output view">
+                <button type="button" role="radio" aria-checked="true" data-view="code">Code</button>
+                <button type="button" role="radio" aria-checked="false" data-view="tree">Tree</button>
+              </div>
+              <span class="grow"></span>
+              <span class="pill" id="xb-pill" hidden></span>
+              <button class="btn ghost jp-hbtn" data-a="copy">Copy</button>
+              <button class="btn ghost jp-hbtn" data-a="download">Download</button>
+            </div>
+            <div class="cm-wrap" id="xb-out"></div>
+            <div class="vstack" id="xb-treewrap" hidden>
+              <div class="vpane jp-tree-pane">
+                <div class="jb2-treebar">
+                  <button class="btn ghost jp-hbtn" data-a="expand">Expand all</button>
+                  <button class="btn ghost jp-hbtn" data-a="collapse">Collapse all</button>
+                </div>
+                <div class="jp-tree" id="xb-tree" role="tree" aria-label="XML tree"></div>
+                <div class="jp-selected" id="xb-selected" hidden></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>`;
+    const $c = sel=>container.querySelector(sel);
+    const SAMPLE = '<?xml version="1.0" encoding="UTF-8"?><order id="ord_1042" status="shipped"><!-- placed online --><customer vip="true"><name>Ada Lovelace</name><email>ada@example.com</email></customer><items><item sku="KB-01" qty="1"><name>Keyboard</name><price currency="GBP">89.50</price></item><item sku="MS-22" qty="2"><name>Mouse &amp; pad</name><price currency="GBP">24.00</price></item></items><note><![CDATA[Leave with neighbour if <b>out</b>]]></note><discount/></order>';
+    const cmIn = CodeMirror($c('#xb-in'), {
+      mode:'xml', lineNumbers:true, theme: cmTheme(), value: SAMPLE,
+      indentUnit: STATE.indent, tabSize: STATE.indent, viewportMargin:60
+    });
+    const cmOut = CodeMirror($c('#xb-out'), { mode:'xml', lineNumbers:true, theme: cmTheme(), readOnly:true, value:'', viewportMargin:60 });
+    cmOut.getWrapperElement().setAttribute('aria-label','Formatted XML');
+    const indentSel = $c('#xb-indent'), selfCb = $c('#xb-selfclose'), comCb = $c('#xb-comments'), liveCb = $c('#xb-live');
+    const treeEl = $c('#xb-tree'), treeWrap = $c('#xb-treewrap'), selectedEl = $c('#xb-selected');
+    indentSel.value = String(STATE.indent)==='4' ? '4' : '2';
+    let mode = 'format', view = 'code', doc = null, errLine = null;
+
+    const indentStr = ()=>indentSel.value==='tab' ? '\t' : ' '.repeat(+indentSel.value);
+    const fmtBytes = n=>n<1024 ? n+' B' : n<1048576 ? (n/1024).toFixed(1)+' KB' : (n/1048576).toFixed(2)+' MB';
+    function markError(line){
+      if (errLine!==null){ cmIn.removeLineClass(errLine, 'background', 'jb2-errline'); errLine = null; }
+      if (line!==null && line>=0 && line < cmIn.lineCount()){ errLine = line; cmIn.addLineClass(line, 'background', 'jb2-errline'); }
+    }
+    function stats(d){
+      const all = d.getElementsByTagName('*');
+      let depth = 0;
+      (function walk(e, k){ if (k>depth) depth = k; for (const c of e.children) walk(c, k+1); })(d.documentElement, 1);
+      return {elements: all.length, depth};
+    }
+    function run(action){
+      if (action) mode = action;
+      const src = cmIn.getValue();
+      const pill = $c('#xb-pill'), banner = $c('#xb-err');
+      $c('#xb-in-meta').textContent = src ? fmtBytes(new Blob([src]).size) : '';
+      markError(null);
+      if (!src.trim()){
+        doc = null; cmOut.setValue(''); pill.hidden = true; banner.classList.remove('show'); $c('#xb-out').classList.remove('is-stale');
+        renderTree(); api.setStatus('Ready'); return;
+      }
+      let text;
+      try{
+        text = formatXml(src, {indent: indentStr(), minify: mode==='minify', selfClose: selfCb.checked, keepComments: comCb.checked});
+        doc = parseXml(src).doc;
+      }catch(e){
+        doc = null;
+        banner.innerHTML = '';
+        banner.append(document.createTextNode((e.line ? 'Line '+e.line+', column '+e.col+': ' : '')+e.message+' '));
+        if (e.line){
+          const go = el('button',{type:'button', class:'btn ghost jp-hbtn'}, 'Go to error');
+          go.addEventListener('click', ()=>{ cmIn.focus(); cmIn.setCursor({line:e.line-1, ch:Math.max(0,e.col-1)}); cmIn.scrollIntoView(null, 80); });
+          banner.append(go);
+          markError(e.line-1);
+        }
+        banner.classList.add('show');
+        pill.hidden = false; pill.className = 'pill err'; pill.textContent = 'Invalid XML';
+        $c('#xb-out').classList.toggle('is-stale', !!cmOut.getValue());
+        api.setStatus('XML error', false);
+        renderTree(); return;
+      }
+      banner.classList.remove('show'); $c('#xb-out').classList.remove('is-stale');
+      const scroll = cmOut.getScrollInfo();
+      cmOut.setOption('tabSize', indentSel.value==='tab' ? 4 : +indentSel.value);
+      cmOut.setValue(text); cmOut.scrollTo(scroll.left, scroll.top);
+      const st = stats(doc);
+      pill.hidden = false; pill.className = 'pill ok';
+      pill.textContent = 'Valid, '+st.elements+(st.elements===1 ? ' element' : ' elements')+', depth '+st.depth+', '+fmtBytes(new Blob([text]).size);
+      api.setStatus(mode==='minify' ? 'XML minified' : 'XML formatted', true);
+      renderTree();
+    }
+
+    /* ---- tree view ---- */
+    let selectedNode = null, defaultDepth = Infinity;
+    const openOverride = new WeakMap(), rowInfo = new WeakMap();
+    const isBlank = n=>n.nodeType===3 && !n.nodeValue.trim();
+    const kidsOf = e=>Array.from(e.childNodes).filter(c=>(c.nodeType===1 || c.nodeType===3 || c.nodeType===4 || c.nodeType===8) && !isBlank(c));
+    const textLeaf = e=>{ const k = kidsOf(e); return e.attributes.length===0 && k.length<=1 && (!k.length || k[0].nodeType===3 || k[0].nodeType===4); };
+    const clip = (s,n)=>s.length>n ? s.slice(0,n)+'…' : s;
+    function buildNode(n, depth){
+      const li = el('li',{role:'none'});
+      const row = el('div',{class:'jp-row', role:'treeitem', tabindex:'-1', 'aria-level':String(depth+1)});
+      rowInfo.set(row, n);
+      if (n===selectedNode){ row.classList.add('is-selected'); row.setAttribute('aria-selected','true'); }
+      const expandable = n.nodeType===1 && !textLeaf(n);
+      row.appendChild(el('span',{class:'jp-tw','aria-hidden':'true'}, expandable ? '▸' : ''));
+      let html;
+      if (n.nodeType===1){
+        html = '<span class="key">'+escapeHtml(n.nodeName)+'</span>';
+        html += expandable ? ' <span class="jp-sum">('+(n.attributes.length+kidsOf(n).length)+')</span>'
+          : '<span class="jp-colon">:</span> <span class="str">"'+escapeHtml(clip(n.textContent.trim(),200))+'"</span>';
+      } else if (n.nodeType===2) html = '<span class="bool">@'+escapeHtml(n.name)+'</span><span class="jp-colon">:</span> <span class="str">"'+escapeHtml(clip(n.value,200))+'"</span>';
+      else if (n.nodeType===8) html = '<span class="jp-idx">&lt;!-- '+escapeHtml(clip(n.nodeValue.trim(),120))+' --&gt;</span>';
+      else html = '<span class="jp-idx">'+(n.nodeType===4 ? 'cdata' : 'text')+'</span><span class="jp-colon">:</span> <span class="str">"'+escapeHtml(clip(n.nodeValue.trim(),200))+'"</span>';
+      row.insertAdjacentHTML('beforeend', html);
+      li.appendChild(row);
+      if (expandable){
+        const open = openOverride.has(n) ? openOverride.get(n) : depth < defaultDepth;
+        row.setAttribute('aria-expanded', String(open));
+        if (open) li.appendChild(buildChildren(n, depth));
+      }
+      return li;
+    }
+    function buildChildren(e, depth){
+      const ul = el('ul',{role:'group'});
+      const items = Array.from(e.attributes).concat(kidsOf(e).filter(c=>comCb.checked || c.nodeType!==8));
+      appendChunked(ul, items, c=>buildNode(c, depth+1), c=>!!selectedNode && (c===selectedNode || (c.nodeType===1 && c.contains(selectedNode.nodeType===2 ? selectedNode.ownerElement : selectedNode))));
+      return ul;
+    }
+    function renderTree(){
+      if (view!=='tree') return;
+      treeEl.innerHTML = '';
+      if (!doc){
+        treeEl.innerHTML = '<p class="jp-empty">'+(cmIn.getValue().trim() ? 'The tree appears once the XML on the left is valid.' : 'Paste XML on the left, or use Load sample.')+'</p>';
+        selectedEl.hidden = true; return;
+      }
+      const ul = el('ul',{role:'none'});
+      ul.appendChild(buildNode(doc.documentElement, 0));
+      treeEl.appendChild(ul);
+      const first = treeEl.querySelector('.jp-row.is-selected') || treeEl.querySelector('.jp-row');
+      if (first) first.tabIndex = 0;
+      renderSelected();
+    }
+    function renderSelected(){
+      const n = selectedNode;
+      if (!n || !doc){ selectedEl.hidden = true; return; }
+      const path = xmlXPathOf(n, true);
+      const value = n.nodeType===2 ? n.value : n.nodeType===1 ? (textLeaf(n) ? n.textContent.trim() : new XMLSerializer().serializeToString(n)) : n.nodeValue.trim();
+      selectedEl.hidden = false; selectedEl.innerHTML = '';
+      selectedEl.append(
+        el('span',{class:'jp-type'}, 'XPath'),
+        el('code',{class:'jp-preview'}, path),
+        el('button',{class:'btn ghost jp-hbtn', type:'button', onclick:()=>copyText(path,'XPath copied')}, 'Copy XPath'),
+        el('button',{class:'btn ghost jp-hbtn', type:'button', onclick:()=>copyText(value,'Value copied')}, 'Copy value'));
+    }
+    function toggleRow(row, force){
+      const n = rowInfo.get(row);
+      if (!n || !row.hasAttribute('aria-expanded')) return;
+      const open = force===undefined ? row.getAttribute('aria-expanded')!=='true' : force;
+      openOverride.set(n, open);
+      row.setAttribute('aria-expanded', String(open));
+      const ul = row.parentElement.querySelector(':scope > ul');
+      if (open && !ul) row.parentElement.appendChild(buildChildren(n, +row.getAttribute('aria-level')-1));
+      if (!open && ul) ul.remove();
+    }
+    function selectRow(row){
+      selectedNode = rowInfo.get(row);
+      treeEl.querySelectorAll('.jp-row.is-selected').forEach(r=>{ r.classList.remove('is-selected'); r.removeAttribute('aria-selected'); });
+      treeEl.querySelectorAll('.jp-row[tabindex="0"]').forEach(r=>r.tabIndex = -1);
+      row.classList.add('is-selected'); row.setAttribute('aria-selected','true'); row.tabIndex = 0; row.focus({preventScroll:true});
+      renderSelected();
+    }
+    treeEl.addEventListener('click', e=>{
+      const row = e.target.closest('.jp-row'); if (!row) return;
+      if (e.target.closest('.jp-tw') && row.hasAttribute('aria-expanded')) toggleRow(row); else selectRow(row);
+    });
+    treeEl.addEventListener('dblclick', e=>{ const row = e.target.closest('.jp-row'); if (row && !e.target.closest('.jp-tw')) toggleRow(row); });
+    bindTreeKeys(treeEl, toggleRow, selectRow);
+
+    function setView(v){
+      view = v;
+      container.querySelectorAll('.segmented [data-view]').forEach(b=>b.setAttribute('aria-checked', String(b.dataset.view===v)));
+      $c('#xb-out').hidden = v!=='code'; treeWrap.hidden = v!=='tree';
+      if (v==='code') setTimeout(()=>cmOut.refresh(), 0); else renderTree();
+    }
+    container.querySelectorAll('.segmented [data-view]').forEach(b=>b.addEventListener('click', ()=>setView(b.dataset.view)));
+    container.querySelector('.segmented').addEventListener('keydown', e=>{
+      if (e.key!=='ArrowLeft' && e.key!=='ArrowRight') return;
+      e.preventDefault(); setView(view==='code' ? 'tree' : 'code');
+      container.querySelector('.segmented [aria-checked="true"]').focus();
+    });
+
+    cmIn.on('change', debounce(()=>{ if (liveCb.checked){ selectedNode = null; run(); } }, 250));
+    [indentSel, selfCb, comCb].forEach(x=>x.addEventListener('change', ()=>run()));
+    liveCb.addEventListener('change', ()=>{ if (liveCb.checked) run(); });
+    $c('[data-a="format"]').addEventListener('click', ()=>run('format'));
+    $c('[data-a="minify"]').addEventListener('click', ()=>run('minify'));
+    $c('[data-a="sample"]').addEventListener('click', ()=>{ cmIn.setValue(SAMPLE); run('format'); });
+    $c('[data-a="clear"]').addEventListener('click', ()=>{ cmIn.setValue(''); selectedNode = null; run(); cmIn.focus(); });
+    $c('[data-a="copy"]').addEventListener('click', ()=>{ if (cmOut.getValue()) copyText(cmOut.getValue(), 'Output copied'); else toast('Nothing to copy yet'); });
+    $c('[data-a="download"]').addEventListener('click', ()=>{ if (cmOut.getValue()) download('formatted.xml', cmOut.getValue(), 'application/xml'); else toast('Nothing to download yet'); });
+    $c('[data-a="expand"]').addEventListener('click', ()=>{ defaultDepth = Infinity; renderTreeFresh(); });
+    $c('[data-a="collapse"]').addEventListener('click', ()=>{ defaultDepth = 1; renderTreeFresh(); });
+    function renderTreeFresh(){ if (doc){ (function clear(e){ openOverride.delete(e); for (const c of e.children) clear(c); })(doc.documentElement); } renderTree(); }
+
+    container._importText = (text, name)=>{ cmIn.setValue(text); api.setTitle(name); run('format'); };
+    run('format');
+    setTimeout(()=>{ cmIn.refresh(); cmOut.refresh(); }, 30);
+    return {
+      getState: ()=>({value: cmIn.getValue(), indent: indentSel.value, selfClose: selfCb.checked, comments: comCb.checked, live: liveCb.checked, mode, view}),
+      setState: (s)=>{
+        cmIn.setValue(s.value||'');
+        if (s.indent) indentSel.value = s.indent;
+        if (s.selfClose!==undefined) selfCb.checked = !!s.selfClose;
+        if (s.comments!==undefined) comCb.checked = !!s.comments;
+        if (s.live!==undefined) liveCb.checked = !!s.live;
+        run(s.mode || 'format'); setView(s.view || 'code');
       }
     };
   }

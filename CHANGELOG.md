@@ -4,6 +4,16 @@ All notable changes to this project will be documented here.
 
 ## Unreleased
 
+### Added: XML Beautifier
+- Input and output side by side, updating as you type. Beautify or Minify, indent 2/3/4 spaces or tab, Self-close empty elements, Keep comments. Output as code or as a collapsible tree (click a node for its XPath, Copy XPath, Copy value).
+- Errors give the exact line and column, highlight the line and offer Go to error; the last good output stays visible, dimmed.
+- Output header shows element count, depth and size.
+
+### Fixed: XML Path Finder Beautify and Minify
+- Beautify wrote text and attribute values back unescaped (`&amp;` became `&`, so the result was no longer valid XML) and dropped comments, CDATA, processing instructions and the XML declaration. Both tools now share one formatter that keeps all of these, leaves mixed content and `xml:space="preserve"` untouched, and gives the same result when run twice.
+- Minify no longer strips whitespace inside mixed content.
+- Parse errors show "Line N, column M" in a consistent format.
+
 ### Changed: blue app icon
 - The app icon, Apple touch icon and favicons (PNG and ICO) are recolored to match the theme: the same bracket mark in white on a blue tile.
 
