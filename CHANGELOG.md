@@ -4,6 +4,19 @@ All notable changes to this project will be documented here.
 
 ## Unreleased
 
+### Added: YAML Beautifier
+- Input and output side by side, updating as you type. Beautify or Compact (one line per document); output as YAML or JSON. Options: indent 2 or 4, quotes only when needed / single / double, sort keys, wrap long lines.
+- Multi-document files (`---`) are kept as separate documents. Dates stay as written instead of becoming timestamps; merge keys (`<<`) are resolved.
+- Errors give the exact line and column with Go to error. When the input has comments, a notice says they are not kept, since formatting rebuilds YAML from its data.
+
+### Changed: JS / CSS / HTML Beautifier (was JS / CSS Beautifier & Minifier)
+- Same layout as the other beautifiers: live output, indent 2/4/tab, Keep comments, Copy and Download for the output, Load sample, Clear. Moved to Core Tools beside the other formatters.
+- HTML added (beautify and minify). Minify collapses whitespace but leaves `<pre>`, `<textarea>`, `<script>` and `<style>` exactly as written.
+- JavaScript syntax errors show the exact line and column (from Terser's parser) while the beautified output is still shown; ES modules (`import`/`export`) are accepted.
+- CSS minify no longer touches the inside of strings (for example `content: " ; "`); unbalanced braces are reported with line and column.
+- CSS and HTML syntax coloring in the editors.
+- Tabs saved with the old tool open with their code and language intact.
+
 ### Changed: lighter block highlight in JSON Path Finder
 - With the cursor inside an array or object, its lines get one light, even soft-amber tint with a thin amber edge, instead of patchy gray boxes behind each word. The matching brackets get a soft amber tint instead of an outlined box. Amber keeps it distinct from the blue used for selection. Blocks on a single line are tinted inline.
 
