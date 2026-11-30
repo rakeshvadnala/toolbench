@@ -4,6 +4,9 @@ All notable changes to this project will be documented here.
 
 ## Unreleased
 
+### Changed: blue app icon
+- The app icon, Apple touch icon and favicons (PNG and ICO) are recolored to match the theme: the same bracket mark in white on a blue tile.
+
 ### Changed: clean neutral theme with a blue accent
 - Replaced the five warm "workshop" themes with two neutral ones, Light and Dark, sharing one blue accent. With no saved choice the app follows the system light/dark setting; earlier saved themes map to the matching new one.
 - Code colors (editors, trees, notes, diagrams) come from one set of tokens and read the same in every tool.
