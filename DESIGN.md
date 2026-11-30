@@ -17,5 +17,8 @@ Two themes, Light and Dark, each a true-neutral gray ramp plus one blue accent. 
 - Dividers between side-by-side panes, and between stacked panes (`.vstack` / `.vpane`), can be dragged (or moved with arrow keys; double-click resets).
 - Shadow only on things that float (palette, modal, toast, mobile drawer). No blur, glow, gradients or background patterns.
 
+## App icon
+- The bracket mark from the original logo: white brackets and a pale blue dot on a blue (#1a66d9) rounded tile. A filled tile keeps it recognisable at 16px in a browser tab.
+
 ## Open items for the owner
-- The app icon and favicons are still the earlier brass-on-graphite bracket mark. Recolor them to the new palette, or swap in a final logo, when you are ready.
+- The topbar wordmark is text. Swap in a final logo when you have one.
