@@ -18,6 +18,7 @@ A modern, offline-first developer utility toolkit that runs entirely in the brow
 - **JSON Path Finder**: click any node in the tree to get its JSONPath or JavaScript path; type a JSONPath to highlight matches; beautify/minify, live validation and bracket matching
 - **JSON Beautifier**: input and output side by side; beautify or minify with 2/3/4-space or tab indent, sort keys, code or tree output, exact line and column for errors, and Repair for near-JSON (comments, single quotes, unquoted keys, trailing commas)
 - **XML Path Finder**: click any element, attribute or text node to get its XPath (indexed or generic, namespace-aware); type an XPath to highlight matches; beautify/minify and live validation
+- **XML Beautifier**: input and output side by side; beautify or minify with 2/3/4-space or tab indent, self-closing empty elements, keep or drop comments, code or tree output (click a node for its XPath), exact line and column for errors. Escaping, comments, CDATA, processing instructions, DOCTYPE and the XML declaration are preserved; mixed content and xml:space="preserve" are left exactly as written
 - **SQL Formatter**: input and output side by side, live; tokenizer-based formatting that keeps strings and comments intact; dialect, indent and keyword-case options; minify
 - **Text / JSON Diff** — line-level diff, JSON-aware comparison (key sorting), ignore-whitespace mode
 - **Data Converter** — JSON ⇄ YAML ⇄ CSV ⇄ XML
