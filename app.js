@@ -91,7 +91,7 @@ function saveState(){
    Each tool: { id, name, category, icon, mount(container) -> optional cleanup fn }
    Categories drive the sidebar grouping and are shown in that order.
 --------------------------------------------------------------------------- */
-const CATEGORIES = ['Core Tools', 'Notes Workspace', 'Developer Utilities'];
+const CATEGORIES = ['Core Tools', 'Notes Workspace', 'Security Utilities', 'Developer Utilities'];
 const TOOLS = [];
 function registerTool(def){ TOOLS.push(def); }
 
@@ -253,7 +253,7 @@ function ensurePaneMounted(tab){
   initStackSplitters(pane);
   // mount() may return a bare cleanup function (legacy) or {cleanup, getState, setState} for clone support
   const normalized = typeof result === 'function' ? {cleanup: result} : (result || {});
-  openInstances[tab.id] = {toolId: tab.toolId, container: pane, cleanup: normalized.cleanup||null, getState: normalized.getState||null, setState: normalized.setState||null};
+  openInstances[tab.id] = {toolId: tab.toolId, container: pane, cleanup: normalized.cleanup||null, getState: normalized.getState||null, setState: normalized.setState||null, onHide: normalized.onHide||null};
   return openInstances[tab.id];
 }
 /* Draggable dividers: any side-by-side .tool-body gets a splitter between adjacent .split panes.
@@ -345,6 +345,10 @@ function initStackSplitters(root){
   });
 }
 function renderActivePane(){
+  // Tell a pane it is being hidden (tools holding secrets clear them; see credential-tools.js).
+  for (const [id, inst] of Object.entries(openInstances)){
+    if (id!==STATE.activeTabId && inst.onHide && inst.container.classList.contains('active')){ try{ inst.onHide(); }catch(e){} }
+  }
   $$('.tool-pane').forEach(p=>p.classList.remove('active'));
   const empty = $('#empty-state');
   if (!STATE.activeTabId || !STATE.openTabs.length){
@@ -493,7 +497,7 @@ function initShell(){
   async function importFile(f){
     const text = await readFileAsText(f);
     const ext = f.name.split('.').pop().toLowerCase();
-    const map = {json:'json-tool', xml:'xml-tool', sql:'sql-tool', yaml:'data-converter', yml:'data-converter', csv:'data-converter', md:'notes-tool', markdown:'notes-tool', js:'jsbeautify-tool', css:'jsbeautify-tool', pem:'x509-tool', crt:'x509-tool', cer:'x509-tool'};
+    const map = {json:'json-tool', xml:'xml-tool', sql:'sql-tool', yaml:'data-converter', yml:'data-converter', csv:'data-converter', md:'notes-tool', markdown:'notes-tool', js:'jsbeautify-tool', css:'jsbeautify-tool', pem:'x509-tool', crt:'x509-tool', cer:'x509-tool', jwt:'jwt-tool'};
     const targetId = map[ext] || 'json-tool';
     openTool(targetId);
     setTimeout(()=>{
@@ -2815,69 +2819,7 @@ registerTool({
   }
 });
 
-/* =========================================================================
-   TOOL: JWT Decoder
-   ========================================================================= */
-registerTool({
-  id:'jwt-tool', name:'JWT Decoder', category:'Developer Utilities', icon:'\u26BF',
-  mount(container, api){
-    container.innerHTML = `
-      <div class="tool-shell">
-        <div class="tool-toolbar"><span style="font-size:12px;color:var(--text-dim)">Paste a JSON Web Token: decoding happens locally, nothing is sent anywhere.</span></div>
-        <div class="tool-body" style="flex-direction:column">
-          <textarea class="plain-textarea" id="jwt-in" style="flex:0 0 110px" placeholder="eyJhbGciOi...header.payload.signature"></textarea>
-          <div class="err-banner" id="jwt-err"></div>
-          <div class="grid-2" style="flex:1;overflow:auto">
-            <div class="card"><h4>Header</h4><table class="kv" id="jwt-header"></table></div>
-            <div class="card"><h4>Payload</h4><table class="kv" id="jwt-payload"></table></div>
-          </div>
-        </div>
-      </div>`;
-    const CLAIM_NAMES = {iat:'Issued At', exp:'Expires At', nbf:'Not Before', iss:'Issuer', sub:'Subject', aud:'Audience'};
-    function b64urlDecode(s){
-      s = s.replace(/-/g,'+').replace(/_/g,'/');
-      while (s.length % 4) s += '=';
-      return decodeURIComponent(atob(s).split('').map(c=>'%'+c.charCodeAt(0).toString(16).padStart(2,'0')).join(''));
-    }
-    function fillTable(tbody, obj){
-      tbody.innerHTML='';
-      Object.entries(obj).forEach(([k,v])=>{
-        let display = typeof v==='object' ? JSON.stringify(v) : String(v);
-        if (['iat','exp','nbf'].includes(k) && typeof v==='number'){
-          display += `  (${new Date(v*1000).toLocaleString()})`;
-        }
-        const label = CLAIM_NAMES[k] ? `${k}: ${CLAIM_NAMES[k]}` : k;
-        tbody.appendChild(el('tr',{}, el('td',{},label), el('td',{}, display)));
-      });
-    }
-    function decode(){
-      const token = container.querySelector('#jwt-in').value.trim();
-      const bnr = container.querySelector('#jwt-err');
-      const hTable = container.querySelector('#jwt-header'), pTable = container.querySelector('#jwt-payload');
-      if (!token){ hTable.innerHTML=''; pTable.innerHTML=''; bnr.classList.remove('show'); api.setStatus('Ready'); return; }
-      const parts = token.split('.');
-      if (parts.length < 2){ bnr.textContent='Not a valid JWT (expected header.payload.signature)'; bnr.classList.add('show'); api.setStatus('Invalid JWT', false); return; }
-      try{
-        const header = JSON.parse(b64urlDecode(parts[0]));
-        const payload = JSON.parse(b64urlDecode(parts[1]));
-        fillTable(hTable, header); fillTable(pTable, payload);
-        bnr.classList.remove('show');
-        let statusMsg = 'Decoded';
-        if (payload.exp){
-          const expired = Date.now() > payload.exp*1000;
-          statusMsg = expired ? 'Token expired' : 'Token valid (not expired)';
-          api.setStatus(statusMsg, !expired);
-        } else api.setStatus(statusMsg, true);
-      }catch(e){ bnr.textContent = 'Could not decode: '+e.message; bnr.classList.add('show'); api.setStatus('Decode error', false); }
-    }
-    container.querySelector('#jwt-in').addEventListener('input', debounce(decode, 150));
-    container._importText = (text)=>{ container.querySelector('#jwt-in').value=text.trim(); decode(); };
-    return {
-      getState: ()=>({token: container.querySelector('#jwt-in').value}),
-      setState: (s)=>{ container.querySelector('#jwt-in').value = s.token||''; decode(); }
-    };
-  }
-});
+/* TOOL: JWT Decoder lives in credential-tools.js (Security Utilities), with signature verification. */
 
 /* =========================================================================
    TOOL: Base64 Utility
@@ -5094,7 +5036,7 @@ function pemBlocksToDER(pemText){
 }
 
 registerTool({
-  id:'x509-tool', name:'X.509 Certificate Decoder', category:'Developer Utilities', icon:'\u26E8',
+  id:'x509-tool', name:'X.509 Certificate Decoder', category:'Security Utilities', icon:'\u26E8',
   mount(container, api){
     container.innerHTML = `
       <div class="tool-shell">

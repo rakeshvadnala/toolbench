@@ -1,0 +1,11 @@
+{
+  "name": "toolbench",
+  "private": true,
+  "description": "Offline-first developer utilities. The static app needs no build; the optional server backs the OpenAI Key Inventory.",
+  "license": "MIT",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node server/server.js",
+    "test": "node --test \"test/*.test.js\""
+  }
+}
