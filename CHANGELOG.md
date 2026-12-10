@@ -4,6 +4,14 @@ All notable changes to this project will be documented here.
 
 ## Unreleased
 
+### Added: Security Utilities (JWT Decoder, API Key Inspector, OpenAI Key Inventory)
+- New sidebar group. The X.509 Certificate Decoder moves into it; its parsing code is unchanged.
+- JWT Decoder rebuilt (same tool id, so saved tabs reopen): registered, scope and custom claims with copy buttons, readable times, Active / Expired / Not yet valid with a live countdown, JSON export, and a separate signature check with a public key, JWK, JWKS or JWKS URL (WebCrypto; HMAC and `none` refused).
+- API Key Inspector: local identification of JWT / JWE, OpenAI key prefixes, Anthropic keys, PEM certificates and private keys, with masking. Secrets are not stored, sent or logged and are cleared when the tab is left. For OpenAI keys it shows the Admin API metadata fields, loaded by key ID or found by comparing redacted values in the browser.
+- OpenAI Key Inventory: read-only Admin API metadata through a new optional, dependency-free Node server (`server/`), with summary cards, search, filters, sort, pagination, CSV/JSON export and configurable security analysis.
+- `credentials.js` holds the shared logic; `npm test` runs 19 tests with synthetic credentials.
+- Shell: tools can return `onHide` from `mount()` to react when their tab is hidden.
+
 ### Added: YAML Beautifier
 - Input and output side by side, updating as you type. Beautify or Compact (one line per document); output as YAML or JSON. Options: indent 2 or 4, quotes only when needed / single / double, sort keys, wrap long lines.
 - Multi-document files (`---`) are kept as separate documents. Dates stay as written instead of becoming timestamps; merge keys (`<<`) are resolved.
