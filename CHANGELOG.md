@@ -4,6 +4,13 @@ All notable changes to this project will be documented here.
 
 ## Unreleased
 
+### Changed: Markdown Notes
+- `html` code blocks have a Preview button (sandboxed frame).
+- Sidebar, tag, outline and backlink controls are real buttons; view mode, favorite and pin show their pressed state.
+- Preview text keeps a readable width; outline and backlinks stay compact and hide when empty.
+- Fixed: on phones the notes sidebar stayed narrow instead of full width.
+- Fixed: `[[links]]` inside code were shown as raw HTML. `<style>` tags in a note no longer restyle the app. Exported and printed notes no longer include the on-screen buttons.
+
 ### Added: HTML preview
 - JS / CSS / HTML Beautifier: a Preview button (HTML mode) renders the input in a sandboxed frame. Scripts run, but cannot reach Toolbench data.
 

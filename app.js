@@ -3424,8 +3424,8 @@ registerTool({
       <div class="notes-shell">
         <div class="notes-side">
           <div class="notes-side-search">
-            <input class="mini" id="notes-search" placeholder="Search notes, tags…">
-            <button class="icon-btn" data-a="new-note" title="New note (in selected folder)">+</button>
+            <input class="mini" id="notes-search" placeholder="Search notes, tags…" aria-label="Search notes and tags">
+            <button class="icon-btn" data-a="new-note" title="New note" aria-label="New note">+</button>
           </div>
           <div class="notes-side-scroll" id="notes-tree"></div>
         </div>
@@ -3439,7 +3439,7 @@ registerTool({
             <button class="tb-icon" data-a="bold" title="Bold (Ctrl+B)"><b>B</b></button>
             <button class="tb-icon" data-a="italic" title="Italic (Ctrl+I)"><i>i</i></button>
             <button class="tb-icon" data-a="code" title="Inline code">&lt;/&gt;</button>
-            <button class="tb-icon" data-a="link" title="Insert link (Ctrl+L)">&#128279;</button>
+            <button class="tb-icon tb-text" data-a="link" title="Insert link (Ctrl+L)">Link</button>
             <button class="tb-icon" data-a="table" title="Insert table">&#9638;</button>
             <button class="tb-icon" data-a="check" title="Insert task item">&#9745;</button>
             <span class="tb-sep"></span>
@@ -3479,6 +3479,7 @@ registerTool({
       </div>`;
 
     let cm = null, activeNote = null, viewMode = 'split', depsLoaded = false, mermaidTick = 0;
+    container.querySelectorAll('.tb-icon').forEach(b=>b.setAttribute('aria-label', b.title));
 
     function findNote(id){ return data.notes.find(n=>n.id===id); }
     function folderChildren(parentId){ return data.folders.filter(f=>f.parentId===parentId); }
@@ -3510,10 +3511,10 @@ registerTool({
       function renderFolder(parentId, depth){
         folderChildren(parentId).forEach(f=>{
           const row = el('div',{class:'folder-row', style:`padding-left:${8+depth*12}px`},
-            el('span',{},'\u25B8'), el('span',{style:'flex:1'}, f.name),
-            el('span',{class:'icon-btn', title:'New note here', onclick:(e)=>{e.stopPropagation(); createNote(f.id);}}, '+'),
-            el('span',{class:'icon-btn', title:'Rename', onclick:(e)=>{e.stopPropagation(); renameFolder(f.id);}}, '\u270E'),
-            el('span',{class:'icon-btn', title:'Delete folder', onclick:(e)=>{e.stopPropagation(); deleteFolder(f.id);}}, '\u2715')
+            el('span',{class:'nm'}, f.name),
+            iconButton('+', 'New note in '+f.name, ()=>createNote(f.id)),
+            iconButton('\u270E', 'Rename '+f.name, ()=>renameFolder(f.id)),
+            iconButton('\u2715', 'Delete folder '+f.name, ()=>deleteFolder(f.id))
           );
           tree.appendChild(row);
           renderFolder(f.id, depth+1);
@@ -3522,7 +3523,7 @@ registerTool({
       }
       tree.appendChild(el('div',{class:'notes-section-title'},
         el('span',{},'Folders'),
-        el('span',{class:'icon-btn', title:'New folder', onclick:()=>createFolder(null)}, '+')));
+        iconButton('+', 'New folder', ()=>createFolder(null))));
       renderFolder(null, 0);
 
       const rootNotes = notesInFolder(null).filter(n=>!n.favorite);
@@ -3538,15 +3539,20 @@ registerTool({
         tree.appendChild(el('div',{class:'notes-section-title'},'Tags'));
         const wrap = el('div',{style:'display:flex;flex-wrap:wrap;gap:5px;padding:2px 10px 8px'});
         tagNames.forEach(t=>{
-          const chip = el('span',{class:'chip', style:`border-color:${tagColor(t)}55;color:${tagColor(t)}`}, `${t} (${tagCounts[t]})`);
+          const chip = el('button',{type:'button', class:'chip', style:`border-color:${tagColor(t)}55;color:${tagColor(t)}`}, `${t} (${tagCounts[t]})`);
           chip.addEventListener('click', ()=>{ container.querySelector('#notes-search').value = t; renderTree(); });
           wrap.appendChild(chip);
         });
         tree.appendChild(wrap);
       }
     }
+    function iconButton(glyph, label, onClick){
+      const b = el('button',{type:'button', class:'icon-btn', title:label, 'aria-label':label}, glyph);
+      b.addEventListener('click', onClick);
+      return b;
+    }
     function noteRow(n, depth){
-      const row = el('div',{class:'note-row'+(activeNote && n.id===activeNote.id?' active':''), style: depth?`padding-left:${8+depth*12}px`:''},
+      const row = el('button',{type:'button', class:'note-row'+(activeNote && n.id===activeNote.id?' active':''), style: depth?`padding-left:${8+depth*12}px`:''},
         el('span',{class:'dot', style:`background:${n.tags[0]?tagColor(n.tags[0]):'var(--text-dim)'}`}),
         el('span',{class:'nm'}, n.title || 'Untitled'),
         n.pinned ? el('span',{class:'pin'},'\u2605') : null
@@ -3607,13 +3613,13 @@ registerTool({
       }
       col.innerHTML = `
         <div class="notes-editpane" id="pane-edit">
-          <input class="note-title-input" id="note-title" value="${escapeHtml(activeNote.title)}" placeholder="Untitled note">
+          <input class="note-title-input" id="note-title" value="${escapeHtml(activeNote.title)}" placeholder="Untitled note" aria-label="Note title">
           <div class="note-meta-row">
             <div id="note-tags" style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;flex:1"></div>
-            <input class="note-tag-input" id="note-tag-add" placeholder="+ tag">
-            <button class="icon-btn" id="note-fav" title="Favorite">${activeNote.favorite?'\u2605':'\u2606'}</button>
-            <button class="icon-btn" id="note-pin" title="Pin">${activeNote.pinned?'\u{1F4CC}':'\u{1F4CD}'}</button>
-            <button class="icon-btn" id="note-del" title="Delete note">\u2715</button>
+            <input class="note-tag-input" id="note-tag-add" placeholder="+ tag" aria-label="Add a tag, then press Enter">
+            <button class="icon-btn" id="note-fav" title="Favorite" aria-label="Favorite" aria-pressed="${!!activeNote.favorite}">${activeNote.favorite?'\u2605':'\u2606'}</button>
+            <button class="icon-btn note-pin" id="note-pin" aria-pressed="${!!activeNote.pinned}">Pin</button>
+            <button class="icon-btn" id="note-del" title="Delete note" aria-label="Delete note">\u2715</button>
           </div>
           <div class="cm-wrap" id="notes-cm" style="flex:1"></div>
         </div>
@@ -3624,8 +3630,8 @@ registerTool({
         </div>`;
       renderTagChips();
       col.querySelector('#note-title').addEventListener('input', debounce(e=>{ activeNote.title = e.target.value; scheduleSave(); renderTree(); },200));
-      col.querySelector('#note-fav').addEventListener('click', ()=>{ activeNote.favorite=!activeNote.favorite; scheduleSave(true); renderTree(); renderEditArea(); });
-      col.querySelector('#note-pin').addEventListener('click', ()=>{ activeNote.pinned=!activeNote.pinned; scheduleSave(true); renderTree(); });
+      col.querySelector('#note-fav').addEventListener('click', ()=>{ activeNote.favorite=!activeNote.favorite; scheduleSave(true); renderTree(); renderEditArea(); container.querySelector('#note-fav').focus(); });
+      col.querySelector('#note-pin').addEventListener('click', e=>{ activeNote.pinned=!activeNote.pinned; e.currentTarget.setAttribute('aria-pressed', String(activeNote.pinned)); scheduleSave(true); renderTree(); });
       col.querySelector('#note-del').addEventListener('click', ()=>deleteNote(activeNote.id));
       col.querySelector('#note-tag-add').addEventListener('keydown', e=>{
         if (e.key==='Enter' && e.target.value.trim()){
@@ -3653,7 +3659,7 @@ registerTool({
       wrap.innerHTML = '';
       activeNote.tags.forEach(t=>{
         const chip = el('span',{class:'tag-chip', style:`background:${tagColor(t)}22;color:${tagColor(t)}`},
-          t, el('span',{style:'cursor:pointer', onclick:()=>{ activeNote.tags = activeNote.tags.filter(x=>x!==t); scheduleSave(true); renderTagChips(); renderTree(); }}, ' \u2715'));
+          t, iconButton('\u2715', 'Remove tag '+t, ()=>{ activeNote.tags = activeNote.tags.filter(x=>x!==t); scheduleSave(true); renderTagChips(); renderTree(); }));
         wrap.appendChild(chip);
       });
     }
@@ -3680,14 +3686,16 @@ registerTool({
       if (!edit || !prev) return;
       edit.style.display = viewMode==='preview' ? 'none' : 'flex';
       prev.style.display = viewMode==='editor' ? 'none' : 'flex';
-      container.querySelectorAll('[data-mode]').forEach(b=>b.style.color = b.getAttribute('data-mode')===viewMode ? 'var(--accent)' : '');
+      container.querySelectorAll('[data-mode]').forEach(b=>b.setAttribute('aria-pressed', String(b.getAttribute('data-mode')===viewMode)));
       if (cm) setTimeout(()=>cm.refresh(), 30);
     }
     container.querySelectorAll('[data-mode]').forEach(b=>b.addEventListener('click', ()=>{ viewMode=b.getAttribute('data-mode'); applyMode(); }));
 
     /* ---------------- markdown rendering pipeline ---------------- */
     function wikilinkPreprocess(md){
-      return md.replace(/\[\[([^\]|]+)\]\]/g, (m,title)=>{
+      // Code fences and spans are matched first and returned untouched, so [[links]] inside code stay literal.
+      return md.replace(/(```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\n]*`)|\[\[([^\]|]+)\]\]/g, (m,code,title)=>{
+        if (code) return code;
         const t = title.trim();
         const exists = !!data.notes.find(n=>n.title.trim().toLowerCase()===t.toLowerCase());
         return `<a href="#" class="wikilink${exists?'':' broken'}" data-title="${escapeHtml(t)}">${escapeHtml(t)}</a>`;
@@ -3706,8 +3714,9 @@ registerTool({
       try{
         const pre = wikilinkPreprocess(activeNote.content || '*Nothing here yet: start typing on the left.*');
         html = marked.parse(pre, {gfm:true, breaks:false});
-        html = DOMPurify.sanitize(html, {ADD_ATTR:['data-title','class','target'], ADD_TAGS:['iframe']});
+        html = DOMPurify.sanitize(html, {ADD_ATTR:['data-title','class','target'], ADD_TAGS:['iframe'], FORBID_TAGS:['style']});
       }catch(e){ html = '<div style="color:var(--danger)">Render error: '+escapeHtml(e.message)+'</div>'; }
+      const openFrames = [...body.querySelectorAll('pre')].map(p=>!!p.nextElementSibling?.classList.contains('html-frame'));
       body.innerHTML = html;
 
       // code highlighting + copy buttons
@@ -3716,11 +3725,27 @@ registerTool({
         try{ hljs.highlightElement(block); }catch(e){}
         const pre = block.parentElement;
         if (pre && !pre.querySelector('.copy-code-btn')){
-          const btn = el('button',{class:'copy-code-btn'},'Copy');
-          btn.addEventListener('click', ()=>copyText(block.textContent));
-          pre.appendChild(btn);
+          const src = block.textContent;
+          const actions = el('div',{class:'code-actions'});
+          if (block.classList.contains('language-html')){
+            const show = el('button',{type:'button', class:'copy-code-btn', 'aria-pressed':'false'},'Preview');
+            show.addEventListener('click', ()=>{
+              const open = pre.nextElementSibling?.classList.contains('html-frame');
+              if (open) pre.nextElementSibling.remove();
+              // Same rule as the beautifier preview: no allow-same-origin, so note scripts cannot read app data.
+              else pre.after(el('iframe',{class:'html-frame', title:'HTML preview', sandbox:'allow-scripts', srcdoc:src}));
+              show.setAttribute('aria-pressed', String(!open));
+            });
+            actions.appendChild(show);
+          }
+          const btn = el('button',{type:'button', class:'copy-code-btn'},'Copy');
+          btn.addEventListener('click', ()=>copyText(src));
+          actions.appendChild(btn);
+          pre.appendChild(actions);
         }
       });
+      // keep HTML previews open across re-renders while typing
+      body.querySelectorAll('pre').forEach((p,i)=>{ if (openFrames[i]) p.querySelector('.code-actions [aria-pressed]')?.click(); });
       // mermaid
       const mermaidBlocks = body.querySelectorAll('code.language-mermaid');
       if (mermaidBlocks.length && window.mermaid){
@@ -3758,11 +3783,11 @@ registerTool({
       const heads = body.querySelectorAll('h1,h2,h3,h4');
       box.innerHTML = '';
       if (!heads.length) return;
-      box.appendChild(el('div',{style:'font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;color:var(--text-dim);padding:2px 6px 4px'},'Outline'));
+      box.appendChild(el('div',{class:'notes-section-title'},'Outline'));
       heads.forEach((h,i)=>{
         h.id = h.id || ('outline-'+i);
         const depth = +h.tagName[1];
-        const row = el('div',{style:`padding-left:${(depth-1)*10}px`}, h.textContent);
+        const row = el('button',{type:'button', class:'ol-item', style:`padding-left:${6+(depth-1)*10}px`}, h.textContent);
         row.addEventListener('click', ()=>h.scrollIntoView({behavior:'smooth', block:'start'}));
         box.appendChild(row);
       });
@@ -3773,13 +3798,15 @@ registerTool({
       const linkers = data.notes.filter(n=>{
         if (n.id===activeNote.id) return false;
         const re = /\[\[([^\]|]+)\]\]/g; let m;
-        while ((m = re.exec(n.content))){ if (m[1].trim().toLowerCase()===title) return true; }
+        const prose = n.content.replace(/```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\n]*`/g, '');
+        while ((m = re.exec(prose))){ if (m[1].trim().toLowerCase()===title) return true; }
         return false;
       });
       box.innerHTML = '';
-      box.appendChild(el('div',{style:'font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;color:var(--text-dim);padding:2px 0 4px'},`Backlinks (${linkers.length})`));
+      if (!linkers.length) return;
+      box.appendChild(el('div',{class:'notes-section-title'},`Backlinks (${linkers.length})`));
       linkers.forEach(n=>{
-        const item = el('div',{class:'bl-item'}, n.title||'Untitled');
+        const item = el('button',{type:'button', class:'bl-item'}, n.title||'Untitled');
         item.addEventListener('click', ()=>openNote(n.id));
         box.appendChild(item);
       });
@@ -3911,17 +3938,22 @@ registerTool({
       if (cm.getValue().trim() && !confirm('Replace current note content with the "'+key+'" template?')) return;
       cm.setValue(fillTemplate(NOTE_TEMPLATES[key]));
     });
+    function exportBody(){
+      const copy = container.querySelector('#notes-preview-body').cloneNode(true);
+      copy.querySelectorAll('.code-actions,.html-frame').forEach(n=>n.remove());
+      return copy.innerHTML;
+    }
     container.querySelector('#notes-export').addEventListener('change', e=>{
       const mode = e.target.value; e.target.value=''; if (!mode || !activeNote) return;
       const safeTitle = (activeNote.title||'note').replace(/[^\w\-]+/g,'_');
       if (mode==='md') download(safeTitle+'.md', activeNote.content, 'text/markdown');
       else if (mode==='txt') download(safeTitle+'.txt', activeNote.content, 'text/plain');
       else if (mode==='html'){
-        const body = container.querySelector('#notes-preview-body').innerHTML;
+        const body = exportBody();
         download(safeTitle+'.html', `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(activeNote.title)}</title>\n<style>body{font-family:system-ui,sans-serif;max-width:760px;margin:40px auto;padding:0 20px;line-height:1.6;color:#1a1e24} pre{background:#f5f6f8;padding:10px;border-radius:6px;overflow:auto} code{background:#eef0f3;padding:1px 5px;border-radius:4px} table{border-collapse:collapse} a{color:#1a66d9} td,th{border:1px solid #ddd;padding:6px 10px}</style>\n</head><body>${body}</body></html>`, 'text/html');
       }
       else if (mode==='print'){
-        const body = container.querySelector('#notes-preview-body').innerHTML;
+        const body = exportBody();
         const w = window.open('', '_blank');
         w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(activeNote.title)}</title>
           <style>body{font-family:system-ui,sans-serif;max-width:760px;margin:30px auto;line-height:1.6}pre{background:#f5f6f8;padding:10px;border-radius:6px;overflow:auto}code{background:#eef0f3;padding:1px 5px;border-radius:4px}table{border-collapse:collapse}a{color:#1a66d9} td,th{border:1px solid #ddd;padding:6px 10px}</style>
@@ -3941,10 +3973,11 @@ registerTool({
     });
 
     /* ---------------- workspace import/export ---------------- */
-    const wsRow = el('div',{class:'field-row'},
-      el('label',{},'Workspace'),
-      el('button',{class:'btn ghost', onclick:()=>download('toolbench-notes-export.json', JSON.stringify(data,null,2), 'application/json')},'Export all notes'),
-      el('label',{class:'btn ghost', style:'cursor:pointer'}, 'Import…', (()=>{ const inp=el('input',{type:'file', accept:'.json', style:'display:none'});
+    let importInput;
+    const wsRow = el('div',{class:'notes-ws'},
+      el('button',{type:'button', class:'btn ghost', onclick:()=>download('toolbench-notes-export.json', JSON.stringify(data,null,2), 'application/json')},'Export all'),
+      el('button',{type:'button', class:'btn ghost', onclick:()=>importInput.click()},'Import…'),
+      (()=>{ const inp = importInput = el('input',{type:'file', accept:'.json', style:'display:none'});
         inp.addEventListener('change', async ev=>{
           const f = ev.target.files[0]; if (!f) return;
           try{
@@ -3956,7 +3989,7 @@ registerTool({
           }catch(err){ toast('Import failed: '+err.message,'err'); }
         });
         return inp;
-      })())
+      })()
     );
     container.querySelector('.notes-side').appendChild(wsRow);
 

@@ -30,11 +30,11 @@ A modern, offline-first developer utility toolkit that runs entirely in the brow
 - **Markdown Notes** — a local, offline notes app in the Obsidian/Typora mould:
   - Nested folders, favorites, pinning, full-text + tag search
   - CodeMirror editor with Editor / Split / Preview modes
-  - GFM preview (tables, task lists, code fences) via `marked` + `DOMPurify`, syntax-highlighted code blocks, one-click copy
+  - GFM preview (tables, task lists, code fences) via `marked` + `DOMPurify`, syntax-highlighted code blocks, one-click copy; `html` code blocks have a **Preview** button that renders them in a sandboxed frame (`<style>` tags outside code blocks are removed so a note cannot restyle the app)
   - Mermaid diagrams and KaTeX math, rendered live
   - `[[Wikilinks]]` with autocomplete-as-you-type and an automatic backlinks panel
   - Tags with color coding, inline find & replace, word count / reading time / cursor position
-  - 11 built-in templates (README, meeting notes, bug report, ADR, sprint planning, and more)
+  - 12 built-in templates (README, meeting notes, bug report, ADR, sprint planning, and more)
   - Export a note as `.md`, `.html`, or `.txt`, or straight to print/PDF
   - Export/import the whole notes workspace as JSON
   - Paste or drag an image straight into a note (embedded as a data URL)
@@ -60,10 +60,10 @@ A modern, offline-first developer utility toolkit that runs entirely in the brow
 - Markdown Table Generator (visual spreadsheet-style grid with per-column alignment)
 - **X.509 Certificate Decoder** (listed under Security Utilities) — subject/issuer/validity/serial/signature algorithm/SAN/fingerprints, hand-written DER parser (no ASN.1 library), verified against real openssl-generated certificates including an expired cert and a leaf+root chain
 - **QR Code Generator & Reader** — text/URL/email/Wi-Fi/vCard generation, decode from an uploaded image or a live webcam scan, download as PNG
-- **JS / CSS / HTML Beautifier**: input and output side by side, live; beautify with `js-beautify`, minify JavaScript with `Terser` (a real minifier) and CSS/HTML with small tokenizers that leave strings, `<pre>`, `<textarea>`, `<script>` and `<style>` alone; JavaScript syntax errors and unbalanced CSS braces are reported with line and column
+- **JS / CSS / HTML Beautifier**: input and output side by side, live; beautify with `js-beautify`, minify JavaScript with `Terser` (a real minifier) and CSS/HTML with small tokenizers that leave strings, `<pre>`, `<textarea>`, `<script>` and `<style>` alone; JavaScript syntax errors and unbalanced CSS braces are reported with line and column. In HTML mode, **Preview** renders the page in a sandboxed frame
 - **Image Editor** — resize (aspect-locked), crop, rotate, flip, JPEG compression with live size estimate, all on `<canvas>`, nothing uploaded anywhere
 
-Everything runs client-side. Nothing you paste into Toolbench leaves your browser. The only network calls added for security tools are a JWKS URL you choose to fetch (the token is not sent) and the OpenAI Key Inventory's calls to this app's own server.
+Everything runs client-side. Nothing you paste into Toolbench leaves your browser, with one thing to know: an HTML preview loads whatever the HTML references, and its scripts can make network requests (they cannot read Toolbench's saved data), so preview only HTML you trust. The only network calls added for security tools are a JWKS URL you choose to fetch (the token is not sent) and the OpenAI Key Inventory's calls to this app's own server.
 
 ## Getting started
 
