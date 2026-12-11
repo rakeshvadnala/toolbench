@@ -16,6 +16,8 @@ Two themes, Light and Dark, each a true-neutral gray ramp plus one blue accent. 
 - Shapes: 4 to 8px radius, hard 1px borders, no pills.
 - Motif: one 2px blue line marks "you are here" (active tab, selected tree row).
 - Dividers between side-by-side panes, and between stacked panes (`.vstack` / `.vpane`), can be dragged (or moved with arrow keys; double-click resets).
+- Notes: row actions appear on hover or focus so the sidebar reads as a list; preview text stops at 72 characters for reading comfort.
+- HTML previews sit on white, because that is the browser default a page is written against.
 - Shadow only on things that float (palette, modal, toast, mobile drawer). No blur, glow, gradients or background patterns.
 
 ## App icon
