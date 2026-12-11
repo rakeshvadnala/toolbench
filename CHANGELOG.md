@@ -4,6 +4,9 @@ All notable changes to this project will be documented here.
 
 ## Unreleased
 
+### Added: HTML preview
+- JS / CSS / HTML Beautifier: a Preview button (HTML mode) renders the input in a sandboxed frame. Scripts run, but cannot reach Toolbench data.
+
 ### Added: Security Utilities (JWT Decoder, API Key Inspector, OpenAI Key Inventory)
 - New sidebar group. The X.509 Certificate Decoder moves into it; its parsing code is unchanged.
 - JWT Decoder rebuilt (same tool id, so saved tabs reopen): registered, scope and custom claims with copy buttons, readable times, Active / Expired / Not yet valid with a live countdown, JSON export, and a separate signature check with a public key, JWK, JWKS or JWKS URL (WebCrypto; HMAC and `none` refused).
