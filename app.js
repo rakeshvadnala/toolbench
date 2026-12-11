@@ -5663,6 +5663,8 @@ registerTool({
       file: o=>({js:{name:'script.js', mime:'text/javascript'}, css:{name:'styles.css', mime:'text/css'}, html:{name:'page.html', mime:'text/html'}})[o.lang],
       onOptionChange(name, o, {cmIn, cmOut}){
         if (name!=='lang') return;
+        previewBtn.hidden = o.lang!=='html';
+        if (previewBtn.hidden) setPreview(false);
         cmIn.setOption('mode', MODES[o.lang]); cmOut.setOption('mode', MODES[o.lang]);
         // Swap in the sample when the editor still holds another language's sample (or nothing).
         const cur = cmIn.getValue();
@@ -5696,6 +5698,22 @@ registerTool({
         return {text: html_beautify(src, Object.assign({}, bOpts, {indent_inner_html:true, wrap_line_length:0, extra_liners:[]})), stat:'Formatted'};
       }
     });
+    // HTML preview. No allow-same-origin: pasted scripts must not reach this app's localStorage (saved API keys).
+    const previewBtn = el('button',{type:'button', class:'btn ghost jp-hbtn', 'aria-pressed':'false'}, 'Preview');
+    const frame = el('iframe',{title:'HTML preview', sandbox:'allow-scripts', style:'flex:1;min-height:0;width:100%;border:0;background:#fff'});
+    const outWrap = container.querySelector('[data-out]');
+    previewBtn.hidden = true; frame.hidden = true;
+    container.querySelector('[data-a="copy"]').before(previewBtn);
+    outWrap.after(frame);
+    const render = ()=>{ frame.srcdoc = f.cmIn.getValue().trim() ? f.cmIn.getValue() : '<p style="font:14px system-ui;color:#444;padding:12px">Nothing to preview yet. Paste HTML into Input.</p>'; };
+    function setPreview(on){
+      previewBtn.setAttribute('aria-pressed', String(on));
+      previewBtn.classList.toggle('primary', on); previewBtn.classList.toggle('ghost', !on);
+      frame.hidden = !on; outWrap.hidden = on;
+      if (on) render(); else { frame.srcdoc = ''; f.cmOut.refresh(); }
+    }
+    previewBtn.addEventListener('click', ()=>setPreview(frame.hidden));
+    f.cmIn.on('change', debounce(()=>{ if (!frame.hidden) render(); }, 300));
     container._importText = (text, name)=>{
       const ext = (name||'').split('.').pop().toLowerCase();
       const lang = ext==='css' ? 'css' : /^html?$/.test(ext) ? 'html' : ext==='js' || ext==='mjs' ? 'js' : null;
